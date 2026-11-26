@@ -22,6 +22,12 @@ let photoMarkers = [], currentMarkers = [], allMarkers = [], loadedTracks = {};
 let peakRecords = [], peakMarkers = [], peaksLoaded = false, peakLoadFailed = false, peakLoadPromise = null, showPeaksOnMap = false, filterPeaksByFilters = false;
 let peakFindMatches = [], peakFindPosition = -1;
 let coordinatePickMode = false, coordinateSelectionMarker = null, lastCopiedCoordinates = '';
+let trackCreateMode = false, trackCreatePoints = [], trackCreateMarkers = [], trackCreatePolyline = null;
+let trackCreateElevationTimer = null, trackCreateElevationRequest = 0, trackCreateElevationState = 'idle';
+let existingTrackEditMode = false, existingTrackXml = null, existingTrackFilename = '', existingTrackPoints = [], existingTrackMarkers = [], existingTrackPolyline = null, existingTrackArrowDecorator = null, existingTrackSource = null, existingTrackSourceStyles = [], existingTrackSourceDecorators = [];
+let selectedExistingTrackPoint = -1, selectedExistingTrackMarker = null;
+let trackEditorMode = 'new', trackPointPickerAction = null;
+let trackPointDragActive = false;
 const ACTIVITY_FILTER_KEYS = ['ski', 'piste', 'hike', 'scramble', 'climb', 'alpine', 'bike', 'bike+hike', 'trip'];
 let activeFilters = { ski: true, piste: true, hike: true, scramble: true, climb: true, alpine: true, bike: true, 'bike+hike': true, trip: true, unknown: true };
 let activeTxtSearch = '';
@@ -285,6 +291,18 @@ function initMap() {
             maxZoom: 19, 
             attribution: '&copy; OpenStreetMap' 
         }),
+        'basemap': L.tileLayer('https://mapsneu.wien.gv.at/basemap/geolandbasemap/normal/google3857/{z}/{y}/{x}.png', {
+            maxZoom: 20,
+            attribution: '<a href="https://basemap.at/" target="_blank">&copy; basemap.at</a>'
+        }),
+        'bev': L.tileLayer('https://maps.bev.gv.at/tiles/karte/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.bev.gv.at/" target="_blank">BEV</a>'
+        }),
+        'swisstopo': L.tileLayer('https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg', {
+            maxZoom: 18,
+            attribution: '&copy; <a href="https://www.swisstopo.admin.ch/" target="_blank">swisstopo</a>'
+        }),
         'sat_esri': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { 
             maxZoom: 19, 
             attribution: '&copy; Esri'
@@ -317,6 +335,12 @@ function initMap() {
 
     setupEvents();
     setupCoordinatePicker();
+    if (!IS_LOCAL) {
+        document.getElementById('open-track-editor-btn')?.remove();
+        document.getElementById('track-editor-dock')?.remove();
+    } else {
+        updateExistingTrackSelect();
+    }
     renderMarkers();
 }
 
@@ -334,6 +358,7 @@ function changeBaseLayer(layerKey) {
     // 2. Add the selected layer
     baseLayers[layerKey].addTo(map);
     currentBaseLayer = layerKey;
+    focusRegionalBaseLayerIfNeeded(layerKey);
 
     // 3. Update the UI - Remove 'active' class from ALL, add to CLICKED
     document.querySelectorAll('.base-layer-btn').forEach(btn => {
@@ -346,6 +371,25 @@ function changeBaseLayer(layerKey) {
         activeBtn.classList.add('filter-button-active');
         activeBtn.classList.remove('bg-white');
     }
+}
+
+function focusRegionalBaseLayerIfNeeded(layerKey) {
+    const coverage = {
+        swisstopo: {
+            bounds: L.latLngBounds([45.7, 5.8], [47.9, 10.7]),
+            center: [46.8, 8.2]
+        },
+        basemap: {
+            bounds: L.latLngBounds([46.3, 9.4], [49.1, 17.2]),
+            center: [47.6, 14.1]
+        },
+        bev: {
+            bounds: L.latLngBounds([46.3, 9.4], [49.1, 17.2]),
+            center: [47.6, 14.1]
+        }
+    }[layerKey];
+    if (!coverage || map.getBounds().intersects(coverage.bounds)) return;
+    map.setView(coverage.center, 7);
 }
 
 /* -------------------------------------------------------------------------
@@ -395,6 +439,10 @@ function getTopPortalIndex() {
  * @param {boolean} shouldFlyToTopIdx - whether to fly to the top visible index
  * ------------------------------------------------------------------------*/
 function switchView(view, shouldFlyToTopIdx = false) {
+    const openLightbox = document.getElementById('photo-lightbox');
+    if (openLightbox && !openLightbox.classList.contains('hidden')) {
+        closePhotoLightbox();
+    }
     const isMap = view === 'map';
     const isPeaks = view === 'peaks';
     if (isPeaks) {
@@ -684,7 +732,15 @@ window.handlePeakFindKey = function(event) {
 };
 
 document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') closePhotoLightbox();
+    if (event.key === 'Escape') {
+        closePhotoLightbox();
+        clearExistingTrackEdit();
+        if (trackCreateMode) {
+            trackCreateMode = false;
+            map.getContainer().classList.remove('track-create-mode');
+            updateTrackCreateControls();
+        }
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && getCurrentView() === 'peaks') {
         event.preventDefault();
         const input = document.getElementById('peak-find-input');
@@ -693,6 +749,24 @@ document.addEventListener('keydown', event => {
     }
 });
 
+function positionPhotoLightboxClose() {
+    const lightbox = document.getElementById('photo-lightbox');
+    const enlargedImage = document.getElementById('photo-lightbox-image');
+    if (!lightbox || !enlargedImage || !lightbox.classList.contains('photo-lightbox-on-map')) return;
+
+    const box = lightbox.getBoundingClientRect();
+    const image = enlargedImage.getBoundingClientRect();
+    if (!image.width || !image.height) return;
+
+    const size = 44;
+    const inset = 8;
+    const left = image.right - box.left - size - inset;
+    const top = image.top - box.top + inset;
+
+    lightbox.style.setProperty('--photo-close-left', `${Math.max(0, left)}px`);
+    lightbox.style.setProperty('--photo-close-top', `${Math.max(0, top)}px`);
+}
+
 window.openPhotoLightbox = function(image) {
     const lightbox = document.getElementById('photo-lightbox');
     const enlargedImage = document.getElementById('photo-lightbox-image');
@@ -700,7 +774,25 @@ window.openPhotoLightbox = function(image) {
 
     enlargedImage.src = image.src;
     enlargedImage.alt = image.alt || '';
+    lightbox.classList.remove('photo-lightbox-on-map');
+    if (getCurrentView() === 'map') {
+        const mapContainer = document.getElementById('map-container');
+        if (mapContainer) {
+            const bounds = mapContainer.getBoundingClientRect();
+            lightbox.style.left = `${bounds.left}px`;
+            lightbox.style.top = `${bounds.top}px`;
+            lightbox.style.width = `${bounds.width}px`;
+            lightbox.style.height = `${bounds.height}px`;
+            lightbox.classList.add('photo-lightbox-on-map');
+        }
+    } else {
+        lightbox.style.removeProperty('left');
+        lightbox.style.removeProperty('top');
+        lightbox.style.removeProperty('width');
+        lightbox.style.removeProperty('height');
+    }
     lightbox.classList.remove('hidden');
+    requestAnimationFrame(() => positionPhotoLightboxClose());
 };
 
 window.closePhotoLightbox = function() {
@@ -709,12 +801,22 @@ window.closePhotoLightbox = function() {
     if (!lightbox || !enlargedImage) return;
 
     lightbox.classList.add('hidden');
+    lightbox.classList.remove('photo-lightbox-on-map');
+    lightbox.style.removeProperty('left');
+    lightbox.style.removeProperty('top');
+    lightbox.style.removeProperty('width');
+    lightbox.style.removeProperty('height');
     enlargedImage.removeAttribute('src');
+    lightbox.style.removeProperty('--photo-close-left');
+    lightbox.style.removeProperty('--photo-close-top');
 };
 
 window.handlePhotoLightboxBackdrop = function(event) {
     if (event.target === event.currentTarget) closePhotoLightbox();
 };
+
+document.getElementById('photo-lightbox-image')?.addEventListener('load', positionPhotoLightboxClose);
+window.addEventListener('resize', positionPhotoLightboxClose);
 
 function renderPeaksGrid() {
     const container = document.getElementById('peaks-grid');
@@ -1019,19 +1121,20 @@ function getPopupHTML(p, idx) {
             </div>`;
     }
 
-    // TRACK BUTTON LOGIC (Bleibt völlig unverändert)
+    // Track actions
     const hasTrack = (p.gpx && p.gpx.length > 5);
-    let trackBtnClass, trackBtnText;
+    let trackBtnHtml;
     
     if (!hasTrack) {
-        trackBtnClass = 'bg-gray-300 cursor-not-allowed';
-        trackBtnText = '<span class="text-[14px] mr-1">🚫</span> No Track';
+        trackBtnHtml = `<button type="button" class="flex-1 p-2 py-[4px] bg-gray-300 cursor-not-allowed text-white text-[10px] font-bold rounded" disabled><span class="text-[14px] mr-1">🚫</span>No Track</button>`;
     } else if (active) {
-        trackBtnClass = 'bg-gray-500'; 
-        trackBtnText = '<span class="text-[14px] mr-1">❌</span> Hide Track';
+        trackBtnHtml = `
+            <div class="flex-1 flex gap-1">
+                <button type="button" onclick="toggleTrackStats(${idx})" title="Trackstatistik in der Fußleiste anzeigen" class="flex-1 p-1 bg-sky-700 text-white text-[10px] font-bold rounded">📊 Stats</button>
+                <button type="button" onclick="loadGpxTrack(${idx})" title="Track ausblenden" class="flex-1 p-1 bg-gray-500 text-white text-[10px] font-bold rounded">❌ Hide</button>
+            </div>`;
     } else {
-        trackBtnClass = 'bg-emerald-700'; 
-        trackBtnText = '<span class="text-[14px] mr-1">🗺️</span> Track';
+        trackBtnHtml = `<button type="button" onclick="loadGpxTrack(${idx})" class="flex-1 p-2 py-[4px] bg-emerald-700 text-white text-[10px] font-bold rounded"><span class="text-[14px] mr-1">🗺️</span>Track</button>`;
     }
 
     const imgHtml = (p.img && p.img.length > 4)
@@ -1051,10 +1154,7 @@ function getPopupHTML(p, idx) {
             <div class="flex flex-row gap-2 justify-center">
                 ${leftBtnHtml} 
                 
-                <button onclick="${hasTrack ? `loadGpxTrack(${idx})` : ''}" 
-                        class="flex-1 p-2 py-[4px] ${trackBtnClass} text-white text-[10px] font-bold rounded flex items-center justify-center leading-none">
-                    ${trackBtnText}
-                </button>
+                ${trackBtnHtml}
             </div>
         </div>
     `;
@@ -1453,12 +1553,56 @@ function syncActivityFilterControls() {
 
 function setupCoordinatePicker() {
     map.on('click', event => {
-        if (coordinatePickMode || event.originalEvent?.altKey) {
+        if (existingTrackEditMode && trackEditorMode === 'edit' && trackPointPickerAction === 'insert') {
+            L.DomEvent.stop(event.originalEvent);
+            insertExistingTrackPoint(event.latlng);
+        } else if (existingTrackEditMode && trackEditorMode === 'edit') {
+            L.DomEvent.stop(event.originalEvent);
+            selectExistingTrackPointNear(event.latlng);
+        } else if (trackCreateMode) {
+            L.DomEvent.stop(event.originalEvent);
+            addTrackCreatePoint(event.latlng);
+        } else if (coordinatePickMode || event.originalEvent?.altKey) {
             L.DomEvent.stop(event.originalEvent);
             copyMapCoordinates(event.latlng);
         } else if (coordinateSelectionMarker) {
             clearCoordinatePin();
         }
+    });
+
+    map.getContainer().addEventListener('mousedown', event => {
+        if (!existingTrackEditMode || trackEditorMode !== 'edit' || trackPointPickerAction === 'insert') return;
+        const clickPoint = map.mouseEventToContainerPoint(event);
+        const pointIndex = findNearestExistingTrackPoint(clickPoint, 20);
+        if (pointIndex < 0) return;
+
+        updateExistingTrackPointSelection(pointIndex);
+        trackPointDragActive = true;
+        map.dragging.disable();
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        map.getContainer().classList.add('track-point-dragging');
+    }, true);
+
+    document.addEventListener('mousemove', event => {
+        if (!trackPointDragActive) return;
+        const bounds = map.getContainer().getBoundingClientRect();
+        const point = map.containerPointToLatLng([
+            event.clientX - bounds.left,
+            event.clientY - bounds.top
+        ]);
+        moveExistingTrackPoint(point);
+        event.preventDefault();
+    });
+
+    document.addEventListener('mouseup', () => {
+        finishExistingTrackPointDrag();
+    });
+
+    window.addEventListener('blur', () => {
+        finishExistingTrackPointDrag();
+        map.getContainer().classList.remove('coordinate-alt-pick-mode');
     });
 
     document.addEventListener('keydown', event => {
@@ -1469,7 +1613,17 @@ function setupCoordinatePicker() {
     document.addEventListener('keyup', event => {
         if (event.key === 'Alt') map.getContainer().classList.remove('coordinate-alt-pick-mode');
     });
-    window.addEventListener('blur', () => map.getContainer().classList.remove('coordinate-alt-pick-mode'));
+}
+
+function finishExistingTrackPointDrag() {
+    if (!trackPointDragActive) return;
+    trackPointDragActive = false;
+    map.dragging.enable();
+    map.getContainer().classList.remove('track-point-dragging');
+    if (existingTrackEditMode) {
+        const hint = document.getElementById('existing-track-editor-hint');
+        if (hint) hint.textContent = 'Punkt geändert. Einen Trackpunkt anklicken und ziehen; GPX speichern, wenn du fertig bist.';
+    }
 }
 
 async function copyMapCoordinates(latlng) {
@@ -1570,6 +1724,769 @@ function updateCoordinateCopyStatus(fallbackMessage) {
     }
 }
 
+function updateTrackCreateControls() {
+    const modeButton = document.getElementById('track-create-mode-btn');
+    const undoButton = document.getElementById('track-undo-btn');
+    const downloadButton = document.getElementById('track-download-btn');
+    const count = trackCreatePoints.length;
+    const metrics = document.getElementById('track-create-metrics');
+    let distance = 0;
+    for (let index = 1; index < count; index++) {
+        distance += trackCreatePoints[index - 1].distanceTo(trackCreatePoints[index]);
+    }
+
+    if (metrics) {
+        const distanceText = distance >= 1000 ? `${(distance / 1000).toFixed(2)} km` : `${Math.round(distance)} m`;
+        const elevations = trackCreatePoints.map(point => point.elevation);
+        const hasElevations = count >= 2 && elevations.every(Number.isFinite);
+        let elevationText = 'Höhendaten ausstehend';
+        if (hasElevations) {
+            let ascent = 0;
+            let descent = 0;
+            for (let index = 1; index < elevations.length; index++) {
+                const change = elevations[index] - elevations[index - 1];
+                if (change > 0) ascent += change;
+                else descent -= change;
+            }
+            elevationText = `↑ ${Math.round(ascent)} m · ↓ ${Math.round(descent)} m (ca.)`;
+        } else if (trackCreateElevationState === 'loading') {
+            elevationText = 'Höhendaten werden geladen…';
+        } else if (trackCreateElevationState === 'error') {
+            elevationText = 'Höhendaten nicht verfügbar';
+        } else if (count < 2) {
+            elevationText = '↑ – m · ↓ – m';
+        }
+        metrics.textContent = `Distanz ${distanceText} · ${elevationText}`;
+    }
+
+    if (modeButton) {
+        modeButton.textContent = trackCreateMode ? 'Kartenklicks beenden' : 'Wegpunkte auf Karte setzen';
+        modeButton.classList.toggle('filter-button-active', trackCreateMode);
+    }
+    if (undoButton) undoButton.disabled = count === 0;
+    if (downloadButton) downloadButton.disabled = count < 2 || trackCreateElevationState === 'loading';
+}
+
+function scheduleTrackCreateElevationLookup() {
+    window.clearTimeout(trackCreateElevationTimer);
+    const requestId = ++trackCreateElevationRequest;
+    if (trackCreatePoints.length < 2) {
+        trackCreatePoints.forEach(point => { point.elevation = null; });
+        trackCreateElevationState = 'idle';
+        updateTrackCreateControls();
+        return;
+    }
+
+    trackCreatePoints.forEach(point => { point.elevation = null; });
+    trackCreateElevationState = 'loading';
+    updateTrackCreateControls();
+    trackCreateElevationTimer = window.setTimeout(async () => {
+        try {
+            const elevations = [];
+            for (let start = 0; start < trackCreatePoints.length; start += 50) {
+                const batch = trackCreatePoints.slice(start, start + 50);
+                const params = new URLSearchParams({
+                    latitude: batch.map(point => point.lat.toFixed(5)).join(','),
+                    longitude: batch.map(point => point.lng.toFixed(5)).join(',')
+                });
+                const response = await fetch(`https://api.open-meteo.com/v1/elevation?${params}`);
+                if (!response.ok) throw new Error(`Höhenabfrage fehlgeschlagen (HTTP ${response.status})`);
+                const data = await response.json();
+                if (!Array.isArray(data.elevation) || data.elevation.length !== batch.length
+                    || !data.elevation.every(Number.isFinite)) {
+                    throw new Error('Der Höhendienst lieferte unvollständige Höhenwerte');
+                }
+                elevations.push(...data.elevation);
+            }
+            if (requestId !== trackCreateElevationRequest) return;
+            trackCreatePoints.forEach((point, index) => { point.elevation = elevations[index]; });
+            trackCreateElevationState = 'ready';
+        } catch (error) {
+            if (requestId !== trackCreateElevationRequest) return;
+            console.error('Track elevation lookup failed:', error);
+            trackCreateElevationState = 'error';
+        }
+        updateTrackCreateControls();
+    }, 350);
+}
+
+window.openTrackEditor = function() {
+    const dock = document.getElementById('track-editor-dock');
+    if (!dock) return;
+    dock.classList.remove('hidden');
+    dock.classList.toggle('stats-footer-visible', !document.getElementById('track-stats-footer')?.classList.contains('hidden'));
+    updateExistingTrackSelect();
+    window.setTrackEditorMode('new');
+    updateTrackCreateControls();
+};
+
+window.setTrackEditorMode = function(mode) {
+    if (mode !== 'new' && mode !== 'edit') return;
+    if (trackCreateMode) {
+        trackCreateMode = false;
+        map.getContainer().classList.remove('track-create-mode');
+    }
+    if (trackEditorMode === 'new' && mode !== 'new') {
+        trackCreateMode = false;
+    }
+    trackEditorMode = mode;
+    document.getElementById('track-editor-new-panel')?.classList.toggle('hidden', mode !== 'new');
+    document.getElementById('track-editor-edit-panel')?.classList.toggle('hidden', mode !== 'edit');
+    document.getElementById('track-editor-new-mode')?.classList.toggle('active', mode === 'new');
+    document.getElementById('track-editor-edit-mode')?.classList.toggle('active', mode === 'edit');
+    document.getElementById('track-editor-new-mode')?.setAttribute('aria-pressed', String(mode === 'new'));
+    document.getElementById('track-editor-edit-mode')?.setAttribute('aria-pressed', String(mode === 'edit'));
+    map?.getContainer().classList.toggle('track-create-mode', mode === 'new' && trackCreateMode);
+    if (mode !== 'edit') {
+        trackPointPickerAction = null;
+        map?.getContainer().classList.remove('track-point-picker-active');
+    }
+    updateTrackCreateControls();
+};
+
+window.toggleTrackCreateMode = function() {
+    trackCreateMode = !trackCreateMode;
+    if (trackCreateMode && coordinatePickMode) {
+        toggleCoordinatePickMode();
+    }
+    map.getContainer().classList.toggle('track-create-mode', trackCreateMode);
+    updateTrackCreateControls();
+};
+
+function addTrackCreatePoint(latlng) {
+    trackCreatePoints.push(latlng);
+
+    const marker = L.marker(latlng, {
+        icon: L.divIcon({
+            className: 'track-create-marker',
+            html: '<span></span>',
+            iconSize: [8, 8],
+            iconAnchor: [4, 4]
+        }),
+        zIndexOffset: 2100,
+        title: 'Track-Wegpunkt',
+        keyboard: false
+    }).addTo(map);
+    trackCreateMarkers.push(marker);
+
+    if (trackCreatePolyline) {
+        trackCreatePolyline.setLatLngs(trackCreatePoints);
+    } else {
+        trackCreatePolyline = L.polyline(trackCreatePoints, {
+            color: '#ef4444',
+            weight: 5,
+            opacity: 0.9
+        }).addTo(map);
+    }
+    scheduleTrackCreateElevationLookup();
+    updateTrackCreateControls();
+}
+
+window.undoTrackPoint = function() {
+    if (!trackCreatePoints.length) return;
+    trackCreatePoints.pop();
+    const marker = trackCreateMarkers.pop();
+    if (marker) map.removeLayer(marker);
+    if (trackCreatePolyline) trackCreatePolyline.setLatLngs(trackCreatePoints);
+    scheduleTrackCreateElevationLookup();
+    updateTrackCreateControls();
+}
+
+window.clearCreatedTrack = function() {
+    window.clearTimeout(trackCreateElevationTimer);
+    trackCreateElevationRequest++;
+    trackCreateElevationState = 'idle';
+    trackCreatePoints = [];
+    trackCreateMarkers.forEach(marker => map.removeLayer(marker));
+    trackCreateMarkers = [];
+    if (trackCreatePolyline) {
+        map.removeLayer(trackCreatePolyline);
+        trackCreatePolyline = null;
+    }
+    trackCreateMode = false;
+    map.getContainer().classList.remove('track-create-mode');
+    updateTrackCreateControls();
+};
+
+window.downloadCreatedTrack = function() {
+    if (trackCreatePoints.length < 2) return;
+
+    const points = trackCreatePoints.map((point, index) => {
+        const lat = point.lat.toFixed(6);
+        const lon = point.lng.toFixed(6);
+        const elevation = Number.isFinite(point.elevation) ? `<ele>${Math.round(point.elevation)}</ele>` : '';
+        return `      <trkpt lat="${lat}" lon="${lon}">${elevation}<name>${index + 1}</name></trkpt>`;
+    }).join('\n');
+    const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n`
+        + `<gpx version="1.1" creator="Alpine Retrospektive" xmlns="http://www.topografix.com/GPX/1/1">\n`
+        + `  <trk><name>Erstellter Track</name><trkseg>\n`
+        + `${points}\n`
+        + `  </trkseg></trk>\n`
+        + `</gpx>\n`;
+
+    const blob = new Blob([gpx], { type: 'application/gpx+xml' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `track-${new Date().toISOString().slice(0, 10)}.gpx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+};
+
+function updateExistingTrackSelect() {
+    const select = document.getElementById('edit-existing-track-select');
+    if (!select) return;
+
+    const previousValue = select.value;
+    select.replaceChildren();
+
+    const indices = Object.keys(loadedTracks)
+        .map(Number)
+        .filter(idx => Number.isInteger(idx) && !!photoMarkers[idx]?.gpx);
+
+    if (!indices.length) {
+        select.add(new Option('Kein Track geladen', ''));
+        select.disabled = true;
+        const loadButton = document.getElementById('edit-existing-track-btn');
+        if (loadButton) loadButton.disabled = true;
+        updateLoadedTrackStats('');
+        return;
+    }
+
+    select.disabled = false;
+    const loadButton = document.getElementById('edit-existing-track-btn');
+    if (loadButton) loadButton.disabled = false;
+    indices.forEach(idx => {
+        const tour = photoMarkers[idx];
+        const label = `${tour.title || 'Unbenannter Track'} — ${tour.gpx}`;
+        select.add(new Option(label, String(idx)));
+    });
+
+    if (indices.some(idx => String(idx) === previousValue)) {
+        select.value = previousValue;
+    } else if (selectedTourIdx !== null && indices.includes(selectedTourIdx)) {
+        select.value = String(selectedTourIdx);
+    } else {
+        select.value = String(indices[0]);
+    }
+    updateLoadedTrackStats(select.value);
+}
+
+function formatTrackDuration(milliseconds) {
+    if (!Number.isFinite(milliseconds) || milliseconds <= 0) return 'keine Zeitdaten';
+    const totalMinutes = Math.round(milliseconds / 60000);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return hours ? `${hours} h ${minutes} min` : `${minutes} min`;
+}
+
+function getGpxPointChildText(element, localName) {
+    const child = Array.from(element.children).find(item => item.localName === localName);
+    return child?.textContent?.trim() || '';
+}
+
+function getGpxTrackSegments(xml) {
+    const segments = Array.from(xml.getElementsByTagNameNS('*', 'trkseg'))
+        .map(segment => Array.from(segment.children).filter(point => point.localName === 'trkpt'));
+    if (segments.length) return segments;
+
+    const routes = Array.from(xml.getElementsByTagNameNS('*', 'rte'))
+        .map(route => Array.from(route.children).filter(point => point.localName === 'rtept'));
+    if (routes.length) return routes;
+
+    const points = Array.from(xml.getElementsByTagNameNS('*', 'trkpt'));
+    return points.length ? [points] : [];
+}
+
+async function updateLoadedTrackStats(index, output = document.getElementById('loaded-track-stats')) {
+    if (!output) return;
+    const requestId = Number(output.dataset.statsRequest || 0) + 1;
+    output.dataset.statsRequest = String(requestId);
+    const tour = photoMarkers[index];
+    if (!loadedTracks[index] || !tour?.gpx) {
+        output.textContent = 'Lade einen Track, um seine Statistik anzuzeigen.';
+        return;
+    }
+
+    output.textContent = 'Trackstatistik wird berechnet…';
+    try {
+        const response = await fetch(`${getAssetBase(tour.year)}/${tour.gpx}`);
+        if (!response.ok) throw new Error(`GPX konnte nicht geladen werden (HTTP ${response.status})`);
+        const xml = new DOMParser().parseFromString(await response.text(), 'application/xml');
+        if (xml.querySelector('parsererror')) throw new Error('GPX enthält kein gültiges XML');
+        if (output.dataset.statsRequest !== String(requestId) || !output.isConnected) return;
+
+        const segments = getGpxTrackSegments(xml).map(segment => segment.map(element => {
+            const lat = Number(element.getAttribute('lat'));
+            const lng = Number(element.getAttribute('lon'));
+            const elevationText = getGpxPointChildText(element, 'ele');
+            const timeText = getGpxPointChildText(element, 'time');
+            const parsedTime = timeText ? Date.parse(timeText) : NaN;
+            return {
+                lat,
+                lng,
+                elevation: elevationText ? Number(elevationText) : NaN,
+                time: Number.isFinite(parsedTime) ? parsedTime : NaN
+            };
+        }).filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lng)
+            && Math.abs(point.lat) <= 90 && Math.abs(point.lng) <= 180));
+        const allPoints = segments.flat();
+        if (!allPoints.length) throw new Error('GPX enthält keine gültigen Trackkoordinaten');
+
+        let distance = 0;
+        let duration = 0;
+        segments.forEach(segment => {
+            for (let pointIndex = 1; pointIndex < segment.length; pointIndex++) {
+                const previous = segment[pointIndex - 1];
+                const point = segment[pointIndex];
+                distance += L.latLng(previous.lat, previous.lng).distanceTo([point.lat, point.lng]);
+            }
+            const timedPoints = segment.filter(point => Number.isFinite(point.time));
+            for (let pointIndex = 1; pointIndex < timedPoints.length; pointIndex++) {
+                const elapsed = timedPoints[pointIndex].time - timedPoints[pointIndex - 1].time;
+                if (elapsed > 0) duration += elapsed;
+            }
+        });
+
+        const endpointPoints = [...new Set([allPoints[0], allPoints[allPoints.length - 1]])];
+        const missingEndpoints = endpointPoints.filter(point => !Number.isFinite(point.elevation));
+        let estimatedEndpoints = 0;
+        let endpointElevationError = false;
+        if (missingEndpoints.length) {
+            try {
+                const params = new URLSearchParams({
+                    latitude: missingEndpoints.map(point => point.lat.toFixed(5)).join(','),
+                    longitude: missingEndpoints.map(point => point.lng.toFixed(5)).join(',')
+                });
+                const elevationResponse = await fetch(`https://api.open-meteo.com/v1/elevation?${params}`);
+                if (!elevationResponse.ok) throw new Error(`Höhenabfrage fehlgeschlagen (HTTP ${elevationResponse.status})`);
+                const elevationData = await elevationResponse.json();
+                if (!Array.isArray(elevationData.elevation)
+                    || elevationData.elevation.length !== missingEndpoints.length
+                    || !elevationData.elevation.every(Number.isFinite)) {
+                    throw new Error('Der Höhendienst lieferte unvollständige Höhenwerte');
+                }
+                missingEndpoints.forEach((point, pointIndex) => {
+                    point.elevation = elevationData.elevation[pointIndex];
+                });
+                estimatedEndpoints = missingEndpoints.length;
+            } catch (error) {
+                console.error('Endpoint elevation lookup failed:', error);
+                endpointElevationError = true;
+            }
+        }
+        if (output.dataset.statsRequest !== String(requestId) || !output.isConnected) return;
+
+        let gain = 0;
+        let loss = 0;
+        let hasElevation = false;
+        const elevationSmoothingRadiusMeters = 300;
+        const minimumElevationChangeMeters = 5;
+        segments.forEach(segment => {
+            const elevationSamples = [];
+            let distanceAlongSegment = 0;
+            let previousPoint = null;
+            segment.forEach(point => {
+                if (previousPoint) {
+                    distanceAlongSegment += L.latLng(previousPoint.lat, previousPoint.lng)
+                        .distanceTo([point.lat, point.lng]);
+                }
+                if (Number.isFinite(point.elevation)) {
+                    elevationSamples.push({ distance: distanceAlongSegment, elevation: point.elevation });
+                }
+                previousPoint = point;
+            });
+
+            if (!elevationSamples.length) return;
+            hasElevation = true;
+            let windowStart = 0;
+            let windowEnd = 0;
+            const smoothedElevations = elevationSamples.map((sample, sampleIndex) => {
+                while (sample.distance - elevationSamples[windowStart].distance > elevationSmoothingRadiusMeters) {
+                    windowStart++;
+                }
+                windowEnd = Math.max(windowEnd, sampleIndex + 1);
+                while (windowEnd < elevationSamples.length
+                    && elevationSamples[windowEnd].distance - sample.distance <= elevationSmoothingRadiusMeters) {
+                    windowEnd++;
+                }
+                const nearbyElevations = elevationSamples
+                    .slice(windowStart, windowEnd)
+                    .map(item => item.elevation)
+                    .sort((a, b) => a - b);
+                return nearbyElevations[Math.floor(nearbyElevations.length / 2)];
+            });
+
+            for (let sampleIndex = 1; sampleIndex < smoothedElevations.length; sampleIndex++) {
+                const change = smoothedElevations[sampleIndex] - smoothedElevations[sampleIndex - 1];
+                if (change > minimumElevationChangeMeters) gain += change;
+                else if (change < -minimumElevationChangeMeters) loss -= change;
+            }
+        });
+        const distanceText = Number.isFinite(distance)
+            ? distance >= 1000 ? `${(distance / 1000).toFixed(2)} km` : `${Math.round(distance)} m`
+            : '–';
+        const elevationText = hasElevation
+            ? `↑ ca. ${Math.round(gain)} m · ↓ ca. ${Math.round(loss)} m`
+            : '↑ – m · ↓ – m';
+        const durationText = duration > 0 ? formatTrackDuration(duration) : 'keine Zeitdaten';
+        const elevationNote = estimatedEndpoints
+            ? ` · fehlende Endhöhe${estimatedEndpoints > 1 ? 'n' : ''} via Open-Meteo ergänzt`
+            : endpointElevationError ? ' · Endhöhe nicht verfügbar' : '';
+        output.textContent = `Distanz ${distanceText} · ${elevationText} · Dauer ${durationText}${elevationNote}`;
+    } catch (error) {
+        if (output.dataset.statsRequest !== String(requestId) || !output.isConnected) return;
+        console.error('Loaded track statistics failed:', error);
+        output.textContent = `Trackstatistik nicht verfügbar: ${error.message}`;
+    }
+}
+
+window.toggleTrackStats = function(index) {
+    const track = loadedTracks[index];
+    if (!track) return;
+    const footer = document.getElementById('track-stats-footer');
+    const output = document.getElementById('track-stats-footer-values');
+    const title = document.getElementById('track-stats-footer-title');
+    if (!footer || !output || !title) return;
+
+    if (!footer.classList.contains('hidden') && footer.dataset.trackIndex === String(index)) {
+        window.hideTrackStats();
+        return;
+    }
+
+    footer.dataset.trackIndex = String(index);
+    title.textContent = photoMarkers[index]?.title || 'Trackstatistik';
+    output.textContent = 'Trackstatistik wird berechnet…';
+    footer.classList.remove('hidden');
+    document.getElementById('track-editor-dock')?.classList.add('stats-footer-visible');
+    updateLoadedTrackStats(index, output);
+};
+
+window.hideTrackStats = function() {
+    const footer = document.getElementById('track-stats-footer');
+    footer?.classList.add('hidden');
+    if (footer) delete footer.dataset.trackIndex;
+    document.getElementById('track-editor-dock')?.classList.remove('stats-footer-visible');
+};
+
+function styleExistingTrackSource(layer, styles) {
+    if (typeof layer.eachLayer === 'function') {
+        layer.eachLayer(child => styleExistingTrackSource(child, styles));
+    } else if (typeof layer.setStyle === 'function' && layer.options) {
+        const style = {};
+        ['color', 'opacity', 'weight', 'fillColor', 'fillOpacity', 'dashArray', 'lineCap', 'lineJoin'].forEach(key => {
+            if (layer.options[key] !== undefined) style[key] = layer.options[key];
+        });
+        styles.push({
+            layer,
+            style
+        });
+        layer.setStyle({ color: '#6b7280', opacity: 0.35, fillOpacity: 0.15 });
+    }
+}
+
+function restoreExistingTrackSource() {
+    existingTrackSourceStyles.forEach(({ layer, style }) => layer.setStyle(style));
+    if (existingTrackSource) {
+        existingTrackSourceDecorators.forEach(decorator => existingTrackSource.group.addLayer(decorator));
+    }
+    existingTrackSourceStyles = [];
+    existingTrackSourceDecorators = [];
+    existingTrackSource = null;
+}
+
+function updateExistingTrackPolyline() {
+    existingTrackPolyline.setLatLngs(existingTrackPoints.map(point => [point.lat, point.lng]));
+    existingTrackArrowDecorator?.setPaths(existingTrackPolyline);
+}
+
+window.editExistingLoadedTrack = async function() {
+    if (!IS_LOCAL) return;
+
+    const select = document.getElementById('edit-existing-track-select');
+    const selected = select ? Number(select.value) : selectedTourIdx;
+    const idx = Number.isInteger(selected) && loadedTracks[selected] ? selected : null;
+    if (idx === null || !photoMarkers[idx]?.gpx) {
+        window.alert('Bitte zuerst einen oder mehrere GPX-Tracks laden und einen Track auswählen.');
+        return;
+    }
+
+    const p = photoMarkers[idx];
+    const filename = p.gpx;
+    const url = `${getAssetBase(p.year)}/${filename}`;
+
+    try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const xmlText = await response.text();
+        const xml = new DOMParser().parseFromString(xmlText, 'application/xml');
+        if (xml.querySelector('parsererror')) throw new Error('GPX ist kein gültiges XML');
+
+        clearExistingTrackEdit();
+        existingTrackXml = xml;
+        existingTrackFilename = filename;
+
+        const trkpts = Array.from(xml.querySelectorAll('trkpt'));
+        existingTrackPoints = trkpts.map(element => {
+            const lat = Number(element.getAttribute('lat'));
+            const lng = Number(element.getAttribute('lon'));
+            return { lat, lng, element };
+        }).filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lng));
+
+        if (existingTrackPoints.length < 2) throw new Error('GPX enthält weniger als zwei Wegpunkte');
+
+        existingTrackEditMode = true;
+        map.getContainer().classList.add('track-point-edit-active');
+        existingTrackSource = loadedTracks[idx];
+        styleExistingTrackSource(existingTrackSource.layer, existingTrackSourceStyles);
+        Object.values(existingTrackSource.group._layers).forEach(layer => {
+            if (typeof layer.setPatterns === 'function') {
+                existingTrackSourceDecorators.push(layer);
+                existingTrackSource.group.removeLayer(layer);
+            }
+        });
+        existingTrackPolyline = L.polyline(
+            existingTrackPoints.map(point => [point.lat, point.lng]),
+            { color: '#dc2626', weight: 6, opacity: 1, lineJoin: 'round', lineCap: 'round', interactive: false }
+        ).addTo(map);
+        existingTrackArrowDecorator = L.polylineDecorator(existingTrackPolyline, {
+            patterns: [{
+                repeat: 30,
+                symbol: L.Symbol.arrowHead({
+                    pixelSize: 5,
+                    polygon: false,
+                    pathOptions: { color: '#ffffff', weight: 2.5, opacity: 1, interactive: false }
+                })
+            }]
+        }).addTo(map);
+        document.getElementById('existing-track-point-controls')?.classList.remove('hidden');
+        document.getElementById('existing-track-editor-hint').textContent =
+            'Punkt anklicken und ziehen. Ein einfacher Klick wählt ihn aus; „Punkt hinzufügen“ setzt einen neuen Punkt hinter den ausgewählten.';
+        document.getElementById('save-existing-track-btn')?.removeAttribute('disabled');
+        updateExistingTrackPointSelection(0);
+    } catch (error) {
+        console.error('Existing track edit failed:', error);
+        window.alert(`Track konnte nicht geladen werden: ${error.message}`);
+    }
+};
+
+function updateExistingTrackPointSelection(index) {
+    if (!existingTrackPoints.length) return;
+    selectedExistingTrackPoint = Math.max(0, Math.min(existingTrackPoints.length - 1, index));
+    trackPointPickerAction = null;
+    map.getContainer().classList.remove('track-point-picker-active');
+    document.getElementById('insert-track-point-btn')?.classList.remove('active');
+    const point = existingTrackPoints[selectedExistingTrackPoint];
+
+    existingTrackMarkers.forEach(marker => map.removeLayer(marker));
+    existingTrackMarkers = [];
+    selectedExistingTrackMarker = L.marker([point.lat, point.lng], {
+        icon: L.divIcon({
+            className: 'track-edit-active-marker',
+            html: '<span></span>',
+            iconSize: [32, 32],
+            iconAnchor: [16, 16]
+        }),
+        bubblingMouseEvents: false,
+        zIndexOffset: 2300,
+        keyboard: false,
+        title: `GPX-Wegpunkt ${selectedExistingTrackPoint + 1}`
+    }).addTo(map);
+    existingTrackMarkers.push(selectedExistingTrackMarker);
+
+    const indexInput = document.getElementById('existing-track-point-index');
+    const pointCount = document.getElementById('existing-track-point-count');
+    const coordinates = document.getElementById('existing-track-point-coordinates');
+    if (indexInput) {
+        indexInput.max = String(existingTrackPoints.length);
+        indexInput.value = String(selectedExistingTrackPoint + 1);
+    }
+    if (pointCount) pointCount.textContent = `/ ${existingTrackPoints.length}`;
+    if (coordinates) coordinates.textContent = `${point.lat.toFixed(6)}, ${point.lng.toFixed(6)}`;
+    const removeButton = document.getElementById('remove-track-point-btn');
+    if (removeButton) removeButton.disabled = existingTrackPoints.length <= 1;
+}
+
+window.startTrackPointPicker = function(action) {
+    if (!existingTrackEditMode || action !== 'insert') return;
+    if (selectedExistingTrackPoint < 0) {
+        const hint = document.getElementById('existing-track-editor-hint');
+        if (hint) hint.textContent = 'Wähle zuerst einen Wegpunkt über Nummer oder Karte aus.';
+        return;
+    }
+    if (trackPointPickerAction === action) {
+        trackPointPickerAction = null;
+        map.getContainer().classList.remove('track-point-picker-active');
+        document.getElementById('insert-track-point-btn')?.classList.remove('active');
+        return;
+    }
+    trackPointPickerAction = action;
+    document.getElementById('insert-track-point-btn')?.classList.add('active');
+    const hint = document.getElementById('existing-track-editor-hint');
+    if (hint) hint.textContent = 'Klicke auf die Karte. Der neue Punkt wird nach dem ausgewählten Wegpunkt eingefügt.';
+    map.getContainer().classList.add('track-point-picker-active');
+}
+
+function findNearestExistingTrackPoint(clickPoint, maxDistance = Infinity) {
+    let nearestIndex = -1;
+    let nearestDistance = Infinity;
+
+    existingTrackPoints.forEach((point, index) => {
+        const screenPoint = map.latLngToContainerPoint([point.lat, point.lng]);
+        const distance = clickPoint.distanceTo(screenPoint);
+        if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearestIndex = index;
+        }
+    });
+
+    return nearestDistance <= maxDistance ? nearestIndex : -1;
+}
+
+function selectExistingTrackPointNear(latlng) {
+    const clickPoint = map.latLngToContainerPoint(latlng);
+    const nearestIndex = findNearestExistingTrackPoint(clickPoint, 28);
+    trackPointPickerAction = null;
+    map.getContainer().classList.remove('track-point-picker-active');
+    document.getElementById('insert-track-point-btn')?.classList.remove('active');
+    if (nearestIndex >= 0) {
+        updateExistingTrackPointSelection(nearestIndex);
+    } else {
+        const hint = document.getElementById('existing-track-editor-hint');
+        if (hint) hint.textContent = 'Kein Wegpunkt in der Nähe. Zum Verschieben direkt auf den Trackpunkt klicken und ziehen.';
+    }
+}
+
+function moveExistingTrackPoint(latlng) {
+    const point = existingTrackPoints[selectedExistingTrackPoint];
+    if (!point) return;
+    point.lat = latlng.lat;
+    point.lng = latlng.lng;
+    point.element.setAttribute('lat', latlng.lat.toFixed(6));
+    point.element.setAttribute('lon', latlng.lng.toFixed(6));
+    selectedExistingTrackMarker?.setLatLng(latlng);
+    updateExistingTrackPolyline();
+    trackPointPickerAction = null;
+    map.getContainer().classList.remove('track-point-picker-active');
+    const coordinates = document.getElementById('existing-track-point-coordinates');
+    if (coordinates) coordinates.textContent = `${latlng.lat.toFixed(6)}, ${latlng.lng.toFixed(6)}`;
+}
+
+function insertExistingTrackPoint(latlng) {
+    const selected = existingTrackPoints[selectedExistingTrackPoint];
+    if (!selected) return;
+    const parent = selected.element.parentNode;
+    const newElement = existingTrackXml.createElementNS(selected.element.namespaceURI, 'trkpt');
+    newElement.setAttribute('lat', latlng.lat.toFixed(6));
+    newElement.setAttribute('lon', latlng.lng.toFixed(6));
+    parent.insertBefore(newElement, selected.element.nextSibling);
+
+    const newPoint = { lat: latlng.lat, lng: latlng.lng, element: newElement };
+    const newIndex = selectedExistingTrackPoint + 1;
+    existingTrackPoints.splice(newIndex, 0, newPoint);
+    updateExistingTrackPolyline();
+    trackPointPickerAction = null;
+    map.getContainer().classList.remove('track-point-picker-active');
+    document.getElementById('insert-track-point-btn')?.classList.remove('active');
+    updateExistingTrackPointSelection(newIndex);
+    const hint = document.getElementById('existing-track-editor-hint');
+    if (hint) hint.textContent = 'Wegpunkt hinzugefügt.';
+}
+
+window.navigateExistingTrackPoint = function(offset) {
+    if (!existingTrackPoints.length) return;
+    updateExistingTrackPointSelection(selectedExistingTrackPoint + offset);
+};
+
+window.selectExistingTrackPoint = function(value) {
+    const index = Number(value) - 1;
+    if (!Number.isInteger(index)) return;
+    updateExistingTrackPointSelection(index);
+};
+
+window.centerOnExistingTrackPoint = function() {
+    const point = existingTrackPoints[selectedExistingTrackPoint];
+    if (point) map.panTo([point.lat, point.lng]);
+};
+
+window.removeExistingTrackPoint = function() {
+    if (selectedExistingTrackPoint < 0 || existingTrackPoints.length <= 1) return;
+    const removedIndex = selectedExistingTrackPoint;
+    existingTrackPoints[removedIndex].element.remove();
+    existingTrackPoints.splice(removedIndex, 1);
+    updateExistingTrackPolyline();
+    updateExistingTrackPointSelection(Math.min(removedIndex, existingTrackPoints.length - 1));
+    const hint = document.getElementById('existing-track-editor-hint');
+    if (hint) hint.textContent = 'Wegpunkt entfernt.';
+};
+
+window.downloadExistingTrack = function() {
+    if (!existingTrackXml || !existingTrackFilename) return;
+    const sourceTrack = existingTrackSource;
+    const sourceTrackIndex = Object.keys(loadedTracks).find(idx => loadedTracks[idx] === sourceTrack);
+    const serializer = new XMLSerializer();
+    const gpx = serializer.serializeToString(existingTrackXml);
+    const blob = new Blob([gpx], { type: 'application/gpx+xml' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = existingTrackFilename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+
+    clearExistingTrackEdit();
+    if (sourceTrackIndex !== undefined) {
+        map.removeLayer(sourceTrack.group);
+        delete loadedTracks[sourceTrackIndex];
+        if (document.getElementById('track-stats-footer')?.dataset.trackIndex === sourceTrackIndex) {
+            hideTrackStats();
+        }
+        refreshAllMarkerPopups();
+        renderMarkers();
+        updateExistingTrackSelect();
+    }
+    const hint = document.getElementById('existing-track-editor-hint');
+    if (hint) hint.textContent = 'Bearbeitete GPX heruntergeladen; Track und Vorschau wurden von der Karte entfernt.';
+};
+
+window.clearExistingTrackEdit = function() {
+    finishExistingTrackPointDrag();
+    map?.dragging.enable();
+    selectedExistingTrackPoint = -1;
+    selectedExistingTrackMarker = null;
+    existingTrackMarkers.forEach(marker => map.removeLayer(marker));
+    existingTrackMarkers = [];
+    if (existingTrackPolyline) map.removeLayer(existingTrackPolyline);
+    existingTrackPolyline = null;
+    existingTrackEditMode = false;
+    map?.getContainer().classList.remove('track-point-edit-active', 'track-point-dragging');
+    existingTrackXml = null;
+    existingTrackFilename = '';
+    existingTrackPoints = [];
+    document.getElementById('save-existing-track-btn')?.setAttribute('disabled', '');
+    document.getElementById('existing-track-point-controls')?.classList.add('hidden');
+    const hint = document.getElementById('existing-track-editor-hint');
+    if (hint) hint.textContent = 'Wegpunkt anklicken und ziehen. Ein einfacher Klick wählt ihn aus.';
+    trackPointPickerAction = null;
+    map?.getContainer().classList.remove('track-point-picker-active');
+    if (existingTrackArrowDecorator) map.removeLayer(existingTrackArrowDecorator);
+    existingTrackArrowDecorator = null;
+    restoreExistingTrackSource();
+};
+
+window.closeTrackEditor = function() {
+    trackCreateMode = false;
+    map?.getContainer().classList.remove('track-create-mode');
+    clearExistingTrackEdit();
+    const dock = document.getElementById('track-editor-dock');
+    dock?.classList.add('hidden');
+    dock?.classList.remove('stats-footer-visible');
+};
+
 /* -------------------------------------------------------------------------
     * LOAD GPX TRACK toggles tracks on and off. Optionally flying to bounds
     --------------------------------------------------------------------------*/
@@ -1583,8 +2500,12 @@ window.loadGpxTrack = function(idx, shouldZoom = true) {
     if (loadedTracks[idx]) {
         map.removeLayer(loadedTracks[idx].group);
         delete loadedTracks[idx];
+        if (document.getElementById('track-stats-footer')?.dataset.trackIndex === String(idx)) {
+            hideTrackStats();
+        }
         refreshAllMarkerPopups();
         renderMarkers();
+        updateExistingTrackSelect();
         return;
     }
 
@@ -1668,24 +2589,26 @@ window.loadGpxTrack = function(idx, shouldZoom = true) {
         e.target.bringToBack();
 
         const trackBounds = e.target.getBounds();
+        let trackLabel = null;
         if (trackBounds.isValid()) {
             const labelLocation = hasTourCoordinates(p) ? [p.lat, p.lon] : trackBounds.getCenter();
-            const label = L.tooltip({
+            trackLabel = L.tooltip({
                 permanent: true,
                 direction: 'right',
                 offset: [15, 0],
                 className: 'track-label'
             }).setContent(p.title).setLatLng(labelLocation);
-            trackGroup.addLayer(label);
+            trackGroup.addLayer(trackLabel);
         }
 
         if (shouldZoom) {
             if (trackBounds.isValid()) map.flyToBounds(trackBounds, { padding: [50, 50] });
         }
         
-        loadedTracks[idx] = { group: trackGroup, filename: p.gpx, layer: e.target };
+        loadedTracks[idx] = { group: trackGroup, filename: p.gpx, layer: e.target, label: trackLabel };
         refreshAllMarkerPopups();
         renderMarkers();
+        updateExistingTrackSelect();
     });
 
     trackGroup.addLayer(trackLayer);
@@ -1955,6 +2878,7 @@ window.showAllTracks = function() {
     * Function triggered by gear wheel button!
     --------------------------------------------------------------------------*/	
 window.clearAllTracks = function() {
+    hideTrackStats();
     // Loop through all currently active track groups
     Object.keys(loadedTracks).forEach(idx => {
         // Use .group because that's where we stored the LayerGroup
@@ -1964,6 +2888,7 @@ window.clearAllTracks = function() {
     });
     // Reset the tracking object so the map "forgets" what was loaded
     loadedTracks = {};
+    updateExistingTrackSelect();
     // Refresh the UI/Markers
     refreshAllMarkerPopups();
     renderMarkers();

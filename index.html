@@ -154,6 +154,9 @@
 									<button onclick="changeBaseLayer('opentopo')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-opentopo">Open Topo Map</button>
 									<button onclick="changeBaseLayer('maptiler')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-maptiler">Map Tiler</button>
 									<button onclick="changeBaseLayer('osm')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-osm">Open Street Map</button>
+									<button onclick="changeBaseLayer('basemap')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-basemap">Basemap.at</button>
+									<button onclick="changeBaseLayer('bev')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-bev">BEV &Ouml;K Karte</button>
+									<button onclick="changeBaseLayer('swisstopo')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-swisstopo">Swiss Topo</button>
 									<button onclick="changeBaseLayer('sat_esri')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-sat_esri">🛰️ SAT Esri</button>
 									<button onclick="changeBaseLayer('sat_maptiler')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-sat_maptiler">🛰️ SAT Maptiler(Hybrid)</button>
 									<button onclick="changeBaseLayer('sat_google')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-sat_google">🛰️ SAT Google(Hybrid)</button>
@@ -166,20 +169,6 @@
 						<div id="activity-panel" class="pop-out-panel">
 							<!-- removed year selector -->
 							<!-- removed activity filters -->
-							<div class="pt-1 border-t">
-								<div class="text-[10px] font-bold text-gray-400 uppercase mb-1">Koordinaten</div>
-								<button id="coordinate-pick-mode" type="button" class="filter-button coordinate-pick-button w-full min-h-11 bg-white" onclick="toggleCoordinatePickMode()" aria-pressed="false">📍 Marker setzen</button>
-								<p id="coordinate-copy-status" class="mt-1 text-[11px] leading-snug text-slate-500">Alt + Linksklick kopiert Lat und Lon.</p>
-							</div>
-							<div class="pt-1 border-t">
-								<div class="text-[10px] font-bold text-gray-400 uppercase mb-1">Track Control:</div>
-								<div class="flex flex-col gap-2">
-									<button id="load-filtered-tracks-btn" class="filter-button w-full min-h-11 bg-emerald-700 text-white border-none" onclick="showFilteredTracks()">🗺️ Tracks laden [Filter]</button>
-									<button class="filter-button w-full min-h-11 bg-amber-600 text-white border-none" onclick="showAllTracks()">🌍 Tracks laden [alle]</button>
-									<button id="clear-tracks-btn" class="filter-button w-full min-h-11 bg-gray-500 text-white border-none" onclick="clearAllTracks()">🗑️ Tracks entfernen</button>
-								</div>
-								<p id="track-filter-status" class="mt-2 text-[11px] leading-snug text-slate-500"></p>
-							</div>
 							<div class="pt-2 border-t">
 								<div class="text-[10px] font-bold text-gray-400 uppercase mb-1">Peak Control:</div>
 								<label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
@@ -191,6 +180,21 @@
 									<span>Filter für Gipfel anwenden</span>
 								</label>
 							</div>
+							<div class="pt-1 border-t">
+								<div class="text-[10px] font-bold text-gray-400 uppercase mb-1">Track Control:</div>
+								<div class="flex flex-col gap-2">
+									<button id="open-track-editor-btn" class="filter-button w-full min-h-11 bg-indigo-600 text-white border-none" onclick="openTrackEditor()">✏️ Track-Editor</button>
+									<button id="load-filtered-tracks-btn" class="filter-button w-full min-h-11 bg-emerald-700 text-white border-none" onclick="showFilteredTracks()">🗺️ Tracks laden [Filter]</button>
+									<button class="filter-button w-full min-h-11 bg-amber-600 text-white border-none" onclick="showAllTracks()">🌍 Tracks laden [alle]</button>
+									<button id="clear-tracks-btn" class="filter-button w-full min-h-11 bg-gray-500 text-white border-none" onclick="clearAllTracks()">🗑️ Tracks entfernen</button>
+								</div>
+								<p id="track-filter-status" class="mt-2 text-[11px] leading-snug text-slate-500"></p>
+							</div>
+							<div class="pt-1 border-t">
+								<div class="text-[10px] font-bold text-gray-400 uppercase mb-1">Koordinaten</div>
+								<button id="coordinate-pick-mode" type="button" class="filter-button coordinate-pick-button w-full min-h-11 bg-white" onclick="toggleCoordinatePickMode()" aria-pressed="false">📍 Marker setzen</button>
+								<p id="coordinate-copy-status" class="mt-1 text-[11px] leading-snug text-slate-500">Alt + Linksklick kopiert Lat und Lon.</p>
+							</div>
 							<div class="mt-2 text-[9px] border-t pt-2">
 								<button onclick="reloadData()" class="flex justify-between w-full uppercase">
 									<span>🔄 Refresh Data</span>
@@ -199,6 +203,55 @@
 							</div>
 						</div>
 						<button class="circle-toggle" onclick="togglePanel('activity-panel')">⚙️</button>
+					</div>
+					<div id="track-editor-dock" class="track-editor-dock hidden">
+						<div class="track-editor-header">
+							<strong>Track-Editor</strong>
+							<button type="button" class="track-editor-close" onclick="closeTrackEditor()" aria-label="Editor schließen">✕</button>
+						</div>
+						<div class="track-editor-mode-row">
+							<button id="track-editor-new-mode" type="button" onclick="setTrackEditorMode('new')">Neu</button>
+							<button id="track-editor-edit-mode" type="button" onclick="setTrackEditorMode('edit')">Ändern</button>
+						</div>
+						<div id="track-editor-new-panel" class="track-editor-panel hidden">
+							<button id="track-create-mode-btn" type="button" onclick="toggleTrackCreateMode()">Punkte auf Karte setzen</button>
+							<button id="track-undo-btn" type="button" onclick="undoTrackPoint()" disabled>Letzten Punkt entfernen</button>
+							<button id="track-clear-btn" type="button" onclick="clearCreatedTrack()">Neu anfangen</button>
+							<button id="track-download-btn" type="button" onclick="downloadCreatedTrack()" disabled>GPX herunterladen</button>
+							<p id="track-create-metrics" class="track-create-metrics" aria-live="polite">Distanz 0 m · ↑ – m · ↓ – m</p>
+							<p class="track-create-metrics-note">Höhenmeter geschätzt anhand der gesetzten Wegpunkte (Open-Meteo).</p>
+						</div>
+						<div id="track-editor-edit-panel" class="track-editor-panel hidden">
+							<div class="track-editor-track-row">
+								<select id="edit-existing-track-select" aria-label="Zu bearbeitender Track" onchange="updateLoadedTrackStats(this.value)">
+									<option value="">Kein Track geladen</option>
+								</select>
+								<button id="edit-existing-track-btn" type="button" onclick="editExistingLoadedTrack()">Track laden</button>
+								<button id="save-existing-track-btn" type="button" onclick="downloadExistingTrack()" disabled>GPX speichern</button>
+							</div>
+							<p id="loaded-track-stats" class="loaded-track-stats" aria-live="polite">Lade einen Track, um seine Statistik anzuzeigen.</p>
+							<p class="track-create-metrics-note">Distanz aus Koordinaten; Höhenlücken außer an Start/Ende ausgelassen; Dauer aus vorhandenen Zeitstempeln.</p>
+							<div id="existing-track-point-controls" class="track-editor-point-row hidden">
+								<button type="button" onclick="navigateExistingTrackPoint(-1)" aria-label="Vorheriger Wegpunkt">←</button>
+								<label>Punkt
+									<input id="existing-track-point-index" type="number" min="1" value="1" aria-label="Wegpunktnummer" onchange="selectExistingTrackPoint(this.value)">
+									<span id="existing-track-point-count">/ 0</span>
+								</label>
+								<button type="button" onclick="navigateExistingTrackPoint(1)" aria-label="Nächster Wegpunkt">→</button>
+								<button id="insert-track-point-btn" type="button" onclick="startTrackPointPicker('insert')">Punkt hinzufügen</button>
+								<button id="remove-track-point-btn" type="button" onclick="removeExistingTrackPoint()">Punkt entfernen</button>
+								<span id="existing-track-point-coordinates">Lade einen GPX-Track</span>
+							</div>
+							<p class="track-editor-legend">Grau = Originaltrack; Rot = bearbeitete Vorschau. „GPX speichern“ lädt die bearbeitete Datei herunter und entfernt den Track von der Karte.</p>
+							<p id="existing-track-editor-hint">Wegpunkt auf dem Track anklicken und mit gedrückter Maustaste ziehen. Zum Auswählen genügt ein Klick.</p>
+						</div>
+					</div>
+					<div id="track-stats-footer" class="track-stats-footer hidden" role="status" aria-live="polite">
+						<div class="track-stats-footer-heading">
+							<strong id="track-stats-footer-title">Trackstatistik</strong>
+							<button type="button" onclick="hideTrackStats()" aria-label="Trackstatistik schließen">✕</button>
+						</div>
+						<div id="track-stats-footer-values">Track auswählen, um die Statistik anzuzeigen.</div>
 					</div>
 				</div>
 			</section>
