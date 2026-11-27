@@ -17,8 +17,87 @@ function normalizeActivityKey(activity) {
     return key;
 }
 
-let map, overviewLayer, detailLayer, hikingLayer, cyclingLayer;
+let detailModeEnabled = false;
+const detailModeByLayer = { bev: false, swisstopo: true };
+
+function createDetailModeTileLayer(url, options, supportsDetailAtZoom) {
+    const tileSize = 256;
+    const layer = L.tileLayer(url, options);
+    layer.supportsDetailAtZoom = supportsDetailAtZoom;
+    const createOriginalTile = layer.createTile.bind(layer);
+
+    layer.createTile = (coords, done) => {
+        if (!detailModeEnabled || !supportsDetailAtZoom(coords.z)) {
+            return createOriginalTile(coords, (error, tile) => {
+                tile.dataset.tileMode = 'standard';
+                tile.dataset.tileLoaded = error ? 'error' : 'true';
+                tile.dataset.sourceTileCount = '1';
+                done(error, tile);
+            });
+        }
+
+        const tile = document.createElement('canvas');
+        tile.width = tileSize;
+        tile.height = tileSize;
+        tile.dataset.tileMode = 'detail';
+        tile.dataset.tileLoaded = 'false';
+        tile.dataset.sourceTileCount = '4';
+
+        const sourceZoom = coords.z + 1;
+        const sourceTilesPerSide = 2;
+        const sourceTileSize = tileSize / sourceTilesPerSide;
+        const context = tile.getContext('2d');
+        let remaining = sourceTilesPerSide ** 2;
+        let firstError = null;
+        const complete = error => {
+            if (error) firstError = firstError || error;
+            remaining--;
+            if (remaining === 0) {
+                if (firstError) console.error('Detail-mode tile failed to load:', firstError);
+                tile.dataset.tileLoaded = firstError ? 'error' : 'true';
+                done(firstError, tile);
+            }
+        };
+
+        for (let row = 0; row < sourceTilesPerSide; row++) {
+            for (let column = 0; column < sourceTilesPerSide; column++) {
+                const sourceX = coords.x * sourceTilesPerSide + column;
+                const sourceY = coords.y * sourceTilesPerSide + row;
+                const image = new Image();
+                image.crossOrigin = 'anonymous';
+                image.onload = () => {
+                    context.drawImage(image, column * sourceTileSize, row * sourceTileSize, sourceTileSize, sourceTileSize);
+                    complete();
+                };
+                image.onerror = () => complete(new Error(image.src));
+                image.src = url
+                    .replace('{z}', sourceZoom)
+                    .replace('{x}', sourceX)
+                    .replace('{y}', sourceY);
+            }
+        }
+
+        return tile;
+    };
+
+    return layer;
+}
+
+function createBevLayer() {
+    return createDetailModeTileLayer(
+        'https://maps.bev.gv.at/tiles/karte/{z}/{x}/{y}.png',
+        {
+            tileSize: 256,
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.bev.gv.at/" target="_blank">BEV</a>'
+        },
+        zoom => zoom < 16
+    );
+}
+
+let map, overviewLayer, detailLayer, hikingLayer, cyclingLayer, currentBaseLayer, viewBeforeBev;
 let photoMarkers = [], currentMarkers = [], allMarkers = [], loadedTracks = {};
+const trackElevationReferenceCache = new Map();
 let peakRecords = [], peakMarkers = [], peaksLoaded = false, peakLoadFailed = false, peakLoadPromise = null, showPeaksOnMap = false, filterPeaksByFilters = false;
 let peakFindMatches = [], peakFindPosition = -1;
 let coordinatePickMode = false, coordinateSelectionMarker = null, lastCopiedCoordinates = '';
@@ -293,16 +372,21 @@ function initMap() {
         }),
         'basemap': L.tileLayer('https://mapsneu.wien.gv.at/basemap/geolandbasemap/normal/google3857/{z}/{y}/{x}.png', {
             maxZoom: 20,
-            attribution: '<a href="https://basemap.at/" target="_blank">&copy; basemap.at</a>'
+            attribution: '<a href="https://basemap.at/" target="_blank">&copy; basemap.at</a> (Standard)'
         }),
-        'bev': L.tileLayer('https://maps.bev.gv.at/tiles/karte/{z}/{x}/{y}.png', {
-            maxZoom: 19,
-            attribution: '&copy; <a href="https://www.bev.gv.at/" target="_blank">BEV</a>'
+        'basemap_grau': L.tileLayer('https://mapsneu.wien.gv.at/basemap/bmapgrau/normal/google3857/{z}/{y}/{x}.png', {
+            maxZoom: 20,
+            attribution: '<a href="https://basemap.at/" target="_blank">&copy; basemap.at</a> (Grau)'
         }),
-        'swisstopo': L.tileLayer('https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg', {
-            maxZoom: 18,
-            attribution: '&copy; <a href="https://www.swisstopo.admin.ch/" target="_blank">swisstopo</a>'
-        }),
+        'bev': createBevLayer(),
+        'swisstopo': createDetailModeTileLayer(
+            'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg',
+            {
+                maxZoom: 18,
+                attribution: '&copy; <a href="https://www.swisstopo.admin.ch/" target="_blank">swisstopo</a>'
+            },
+            zoom => zoom < 17
+        ),
         'sat_esri': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { 
             maxZoom: 19, 
             attribution: '&copy; Esri'
@@ -331,6 +415,10 @@ function initMap() {
     // Simple zoom display update
     map.on('zoomend', () => {
         document.getElementById('zoom-level-display').innerText = map.getZoom();
+        updateDetailModeStatus();
+    });
+    ['bev', 'swisstopo'].forEach(key => {
+        baseLayers[key].on('loading load tileload tileerror tileunload', updateDetailModeStatus);
     });
 
     setupEvents();
@@ -348,6 +436,16 @@ function initMap() {
  * Change the shown map as of the selected button.
  * ------------------------------------------------------------------------*/
 function changeBaseLayer(layerKey) {
+    const enteringBev = layerKey === 'bev' && currentBaseLayer !== 'bev';
+    const leavingBev = currentBaseLayer === 'bev' && layerKey !== 'bev';
+    if (enteringBev) {
+        viewBeforeBev = {
+            center: map.getCenter(),
+            zoom: map.getZoom(),
+            maxZoom: map.getMaxZoom()
+        };
+    }
+
     // 1. Remove the current active base layer from the map
     Object.keys(baseLayers).forEach(key => {
         if (map.hasLayer(baseLayers[key])) {
@@ -356,9 +454,22 @@ function changeBaseLayer(layerKey) {
     });
 
     // 2. Add the selected layer
-    baseLayers[layerKey].addTo(map);
     currentBaseLayer = layerKey;
-    focusRegionalBaseLayerIfNeeded(layerKey);
+    detailModeEnabled = detailModeByLayer[layerKey] === true;
+    baseLayers[layerKey].addTo(map);
+    updateDetailModeControl();
+    updateDetailModeStatus();
+    if (enteringBev) {
+        map.setMaxZoom(16);
+        if (map.getZoom() > 16) map.setZoom(16, { animate: false });
+    } else if (leavingBev && viewBeforeBev !== undefined) {
+        map.setMaxZoom(viewBeforeBev.maxZoom);
+        map.setView(viewBeforeBev.center, viewBeforeBev.zoom, { animate: false });
+        viewBeforeBev = undefined;
+    }
+    if (!leavingBev) {
+        focusRegionalBaseLayerIfNeeded(layerKey);
+    }
 
     // 3. Update the UI - Remove 'active' class from ALL, add to CLICKED
     document.querySelectorAll('.base-layer-btn').forEach(btn => {
@@ -373,6 +484,83 @@ function changeBaseLayer(layerKey) {
     }
 }
 
+function setDetailMode(enabled) {
+    detailModeEnabled = enabled;
+    if (Object.hasOwn(detailModeByLayer, currentBaseLayer)) {
+        detailModeByLayer[currentBaseLayer] = enabled;
+    }
+    updateDetailModeControl();
+    if (['bev', 'swisstopo'].includes(currentBaseLayer)) {
+        baseLayers[currentBaseLayer].redraw();
+    }
+    updateDetailModeStatus();
+}
+
+function updateDetailModeControl() {
+    const control = document.getElementById('map-detail-mode');
+    if (!control) return;
+
+    const supported = ['bev', 'swisstopo'].includes(currentBaseLayer);
+    control.disabled = !supported;
+    control.checked = detailModeEnabled;
+    control.title = currentBaseLayer === 'bev'
+        ? 'Verwendet jeweils Kacheln der nächsthöheren Zoomstufe, sofern BEV sie bereitstellt.'
+        : currentBaseLayer === 'swisstopo'
+            ? 'Verwendet eine Zoomstufe feinere Kacheln bis Kartenzoom 16.'
+            : 'Für diese Kartenquelle ist der Detailmodus derzeit nicht verfügbar.';
+}
+
+function updateDetailModeStatus() {
+    const status = document.getElementById('map-detail-mode-status');
+    if (!status) return;
+
+    const layer = baseLayers?.[currentBaseLayer];
+    if (!layer?.supportsDetailAtZoom) {
+        status.textContent = 'Für diese Karte nicht verfügbar';
+        return;
+    }
+
+    const tiles = Array.from(layer.getContainer()?.querySelectorAll('[data-tile-mode]') || []);
+    const counts = {
+        detailVisible: 0,
+        detailSources: 0,
+        standardVisible: 0,
+        standardSources: 0,
+        pending: 0,
+        failed: 0
+    };
+    tiles.forEach(tile => {
+        if (tile.dataset.tileLoaded === 'true') {
+            const mode = tile.dataset.tileMode;
+            counts[`${mode}Visible`]++;
+            counts[`${mode}Sources`] += Number(tile.dataset.sourceTileCount);
+        } else if (tile.dataset.tileLoaded === 'false') {
+            counts.pending++;
+        } else if (tile.dataset.tileLoaded === 'error') {
+            counts.failed++;
+        }
+    });
+
+    const loadedModes = [];
+    if (counts.detailVisible) {
+        loadedModes.push(`Detail: ${counts.detailVisible} sichtbar / ${counts.detailSources} Quellkacheln`);
+    }
+    if (counts.standardVisible) {
+        loadedModes.push(`Standard: ${counts.standardVisible} sichtbar / ${counts.standardSources} Quellkacheln`);
+    }
+    if (counts.pending) loadedModes.push(`Lädt: ${counts.pending}`);
+    if (counts.failed) loadedModes.push(`Fehler: ${counts.failed}`);
+
+    if (!loadedModes.length) {
+        status.textContent = detailModeEnabled && layer.supportsDetailAtZoom(map.getZoom())
+            ? 'Warte auf Detailkacheln'
+            : 'Warte auf Standardkacheln';
+        return;
+    }
+
+    status.textContent = `Geladene Kacheln — ${loadedModes.join(', ')}`;
+}
+
 function focusRegionalBaseLayerIfNeeded(layerKey) {
     const coverage = {
         swisstopo: {
@@ -380,6 +568,10 @@ function focusRegionalBaseLayerIfNeeded(layerKey) {
             center: [46.8, 8.2]
         },
         basemap: {
+            bounds: L.latLngBounds([46.3, 9.4], [49.1, 17.2]),
+            center: [47.6, 14.1]
+        },
+        basemap_grau: {
             bounds: L.latLngBounds([46.3, 9.4], [49.1, 17.2]),
             center: [47.6, 14.1]
         },
@@ -2000,6 +2192,37 @@ function getGpxTrackSegments(xml) {
     return points.length ? [points] : [];
 }
 
+function getMedian(values) {
+    if (!values.length) return NaN;
+    const sortedValues = [...values].sort((a, b) => a - b);
+    const middleIndex = Math.floor(sortedValues.length / 2);
+    return sortedValues.length % 2
+        ? sortedValues[middleIndex]
+        : (sortedValues[middleIndex - 1] + sortedValues[middleIndex]) / 2;
+}
+
+function getPointDistanceMeters(firstPoint, secondPoint) {
+    return L.latLng(firstPoint.lat, firstPoint.lng).distanceTo([secondPoint.lat, secondPoint.lng]);
+}
+
+async function fetchWithTimeout(url, timeoutMs = 8000) {
+    const controller = new AbortController();
+    let timeoutId;
+    try {
+        return await Promise.race([
+            fetch(url, { signal: controller.signal }),
+            new Promise((resolve, reject) => {
+                timeoutId = setTimeout(() => {
+                    controller.abort();
+                    reject(new Error(`Anfrage nach ${Math.round(timeoutMs / 1000)} Sekunden abgebrochen`));
+                }, timeoutMs);
+            })
+        ]);
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
 async function updateLoadedTrackStats(index, output = document.getElementById('loaded-track-stats')) {
     if (!output) return;
     const requestId = Number(output.dataset.statsRequest || 0) + 1;
@@ -2027,21 +2250,214 @@ async function updateLoadedTrackStats(index, output = document.getElementById('l
             return {
                 lat,
                 lng,
+                gpxElevation: elevationText ? Number(elevationText) : NaN,
                 elevation: elevationText ? Number(elevationText) : NaN,
-                time: Number.isFinite(parsedTime) ? parsedTime : NaN
+                time: Number.isFinite(parsedTime) ? parsedTime : NaN,
+                demElevation: NaN,
+                positionSuspect: false,
+                elevationSuspect: false
             };
         }).filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lng)
             && Math.abs(point.lat) <= 90 && Math.abs(point.lng) <= 180));
         const allPoints = segments.flat();
         if (!allPoints.length) throw new Error('GPX enthält keine gültigen Trackkoordinaten');
+        let nextPointIndex = 0;
+        segments.forEach((segment, segmentIndex) => {
+            let distanceAlongSegment = 0;
+            segment.forEach((point, pointIndex) => {
+                if (pointIndex > 0) {
+                    distanceAlongSegment += getPointDistanceMeters(segment[pointIndex - 1], point);
+                }
+                point.trackIndex = nextPointIndex++;
+                point.segmentIndex = segmentIndex;
+                point.distanceAlongSegment = distanceAlongSegment;
+            });
+        });
+
+        let demReferenceError = false;
+        const trackUrl = `${getAssetBase(tour.year)}/${tour.gpx}`;
+        let demReferenceSamples = trackElevationReferenceCache.get(trackUrl);
+        if (!demReferenceSamples) {
+            try {
+                const sampleCount = Math.min(100, allPoints.length);
+                const sampleIndexes = [...new Set(Array.from({ length: sampleCount }, (_, sampleIndex) =>
+                    sampleCount === 1
+                        ? 0
+                        : Math.round(sampleIndex * (allPoints.length - 1) / (sampleCount - 1))
+                ))];
+                const referencePoints = sampleIndexes.map(pointIndex => allPoints[pointIndex]);
+                const params = new URLSearchParams({
+                    latitude: referencePoints.map(point => point.lat.toFixed(5)).join(','),
+                    longitude: referencePoints.map(point => point.lng.toFixed(5)).join(',')
+                });
+                const elevationResponse = await fetchWithTimeout(`https://api.open-meteo.com/v1/elevation?${params}`);
+                if (!elevationResponse.ok) {
+                    throw new Error(`Höhenreferenz fehlgeschlagen (HTTP ${elevationResponse.status})`);
+                }
+                const elevationData = await elevationResponse.json();
+                if (!Array.isArray(elevationData.elevation)
+                    || elevationData.elevation.length !== referencePoints.length
+                    || !elevationData.elevation.every(Number.isFinite)) {
+                    throw new Error('Der Höhendienst lieferte unvollständige Referenzhöhen');
+                }
+                demReferenceSamples = sampleIndexes.map((pointIndex, sampleIndex) => ({
+                    pointIndex,
+                    elevation: elevationData.elevation[sampleIndex]
+                }));
+                trackElevationReferenceCache.set(trackUrl, demReferenceSamples);
+            } catch (error) {
+                console.error('Track elevation reference lookup failed:', error);
+                demReferenceSamples = null;
+                demReferenceError = true;
+            }
+        }
+        if (demReferenceSamples) {
+            demReferenceSamples.forEach(sample => {
+                allPoints[sample.pointIndex].demElevation = sample.elevation;
+            });
+            segments.forEach(segment => {
+                const segmentSamples = demReferenceSamples
+                    .map(sample => ({
+                        point: allPoints[sample.pointIndex],
+                        elevation: sample.elevation
+                    }))
+                    .filter(sample => sample.point.segmentIndex === segment[0]?.segmentIndex)
+                    .sort((first, second) =>
+                        first.point.distanceAlongSegment - second.point.distanceAlongSegment
+                    );
+                if (segmentSamples.length < 2) return;
+                let rightSampleIndex = 1;
+                segment.forEach(point => {
+                    if (point.distanceAlongSegment < segmentSamples[0].point.distanceAlongSegment
+                        || point.distanceAlongSegment > segmentSamples[segmentSamples.length - 1].point.distanceAlongSegment) {
+                        return;
+                    }
+                    while (rightSampleIndex < segmentSamples.length - 1
+                        && segmentSamples[rightSampleIndex].point.distanceAlongSegment < point.distanceAlongSegment) {
+                        rightSampleIndex++;
+                    }
+                    const rightSample = segmentSamples[rightSampleIndex];
+                    const leftSample = segmentSamples[rightSampleIndex - 1];
+                    const distanceRange = rightSample.point.distanceAlongSegment - leftSample.point.distanceAlongSegment;
+                    const progress = distanceRange > 0
+                        ? (point.distanceAlongSegment - leftSample.point.distanceAlongSegment) / distanceRange
+                        : 0;
+                    point.demElevation = leftSample.elevation
+                        + (rightSample.elevation - leftSample.elevation) * progress;
+                });
+            });
+        }
+        if (output.dataset.statsRequest !== String(requestId) || !output.isConnected) return;
+
+        const endpointPoints = [...new Set([allPoints[0], allPoints[allPoints.length - 1]])];
+        const missingEndpoints = endpointPoints.filter(point => !Number.isFinite(point.elevation));
+        let estimatedEndpoints = 0;
+        let endpointElevationError = false;
+        if (missingEndpoints.length) {
+            if (demReferenceSamples) {
+                missingEndpoints.forEach(point => {
+                    point.elevation = point.demElevation;
+                });
+                estimatedEndpoints = missingEndpoints.length;
+            } else {
+                try {
+                    const params = new URLSearchParams({
+                        latitude: missingEndpoints.map(point => point.lat.toFixed(5)).join(','),
+                        longitude: missingEndpoints.map(point => point.lng.toFixed(5)).join(',')
+                    });
+                    const elevationResponse = await fetchWithTimeout(`https://api.open-meteo.com/v1/elevation?${params}`);
+                    if (!elevationResponse.ok) throw new Error(`Höhenabfrage fehlgeschlagen (HTTP ${elevationResponse.status})`);
+                    const elevationData = await elevationResponse.json();
+                    if (!Array.isArray(elevationData.elevation)
+                        || elevationData.elevation.length !== missingEndpoints.length
+                        || !elevationData.elevation.every(Number.isFinite)) {
+                        throw new Error('Der Höhendienst lieferte unvollständige Höhenwerte');
+                    }
+                    missingEndpoints.forEach((point, pointIndex) => {
+                        point.elevation = elevationData.elevation[pointIndex];
+                    });
+                    estimatedEndpoints = missingEndpoints.length;
+                } catch (error) {
+                    console.error('Endpoint elevation lookup failed:', error);
+                    endpointElevationError = true;
+                }
+            }
+        }
+        if (output.dataset.statsRequest !== String(requestId) || !output.isConnected) return;
+
+        const activity = normalizeActivityKey(tour.activity);
+        const maximumPlausibleSpeeds = {
+            ski: 50,
+            piste: 50,
+            bike: 35,
+            'bike+hike': 35,
+            hike: 18,
+            scramble: 18,
+            climb: 18,
+            alpine: 18
+        };
+        const maximumPlausibleSpeed = maximumPlausibleSpeeds[activity] || 30;
+        segments.forEach(segment => {
+            for (let pointIndex = 1; pointIndex < segment.length - 1; pointIndex++) {
+                const previous = segment[pointIndex - 1];
+                const point = segment[pointIndex];
+                const next = segment[pointIndex + 1];
+                const incomingSeconds = (point.time - previous.time) / 1000;
+                const outgoingSeconds = (next.time - point.time) / 1000;
+                if (!(incomingSeconds > 0) || !(outgoingSeconds > 0)) continue;
+
+                const incomingDistance = getPointDistanceMeters(previous, point);
+                const outgoingDistance = getPointDistanceMeters(point, next);
+                const chordDistance = getPointDistanceMeters(previous, next);
+                const incomingSpeed = incomingDistance / incomingSeconds;
+                const outgoingSpeed = outgoingDistance / outgoingSeconds;
+                const detourDistance = incomingDistance + outgoingDistance;
+                if (incomingSpeed > maximumPlausibleSpeed
+                    && outgoingSpeed > maximumPlausibleSpeed
+                    && detourDistance > Math.max(100, chordDistance * 2.5)) {
+                    point.positionSuspect = true;
+                }
+            }
+
+            segment.forEach((point, pointIndex) => {
+                if (!Number.isFinite(point.elevation) || point.positionSuspect) return;
+                const nearbyPoints = segment
+                    .slice(Math.max(0, pointIndex - 3), Math.min(segment.length, pointIndex + 4))
+                    .filter((nearbyPoint, nearbyIndex) => {
+                        const actualIndex = Math.max(0, pointIndex - 3) + nearbyIndex;
+                        return actualIndex !== pointIndex
+                            && Number.isFinite(nearbyPoint.elevation)
+                            && !nearbyPoint.positionSuspect;
+                    });
+                if (nearbyPoints.length < 4) return;
+
+                const nearbyElevations = nearbyPoints.map(nearbyPoint => nearbyPoint.elevation);
+                const localMedian = getMedian(nearbyElevations);
+                const localMad = getMedian(nearbyElevations.map(elevation => Math.abs(elevation - localMedian)));
+                const elevationDeviation = Math.abs(point.elevation - localMedian);
+                const localOutlier = elevationDeviation >= Math.max(20, localMad * 3);
+
+                const nearbyResiduals = nearbyPoints
+                    .filter(nearbyPoint => Number.isFinite(nearbyPoint.demElevation))
+                    .map(nearbyPoint => nearbyPoint.elevation - nearbyPoint.demElevation);
+                let demOutlier = false;
+                if (Number.isFinite(point.demElevation) && nearbyResiduals.length >= 4) {
+                    const residualMedian = getMedian(nearbyResiduals);
+                    const residualMad = getMedian(nearbyResiduals.map(residual => Math.abs(residual - residualMedian)));
+                    const residualDeviation = Math.abs((point.elevation - point.demElevation) - residualMedian);
+                    demOutlier = residualDeviation >= Math.max(25, residualMad * 3)
+                        && elevationDeviation >= 15;
+                }
+                point.elevationSuspect = localOutlier || demOutlier;
+            });
+        });
 
         let distance = 0;
         let duration = 0;
         segments.forEach(segment => {
-            for (let pointIndex = 1; pointIndex < segment.length; pointIndex++) {
-                const previous = segment[pointIndex - 1];
-                const point = segment[pointIndex];
-                distance += L.latLng(previous.lat, previous.lng).distanceTo([point.lat, point.lng]);
+            const reliablePositionPoints = segment.filter(point => !point.positionSuspect);
+            for (let pointIndex = 1; pointIndex < reliablePositionPoints.length; pointIndex++) {
+                distance += getPointDistanceMeters(reliablePositionPoints[pointIndex - 1], reliablePositionPoints[pointIndex]);
             }
             const timedPoints = segment.filter(point => Number.isFinite(point.time));
             for (let pointIndex = 1; pointIndex < timedPoints.length; pointIndex++) {
@@ -2050,57 +2466,73 @@ async function updateLoadedTrackStats(index, output = document.getElementById('l
             }
         });
 
-        const endpointPoints = [...new Set([allPoints[0], allPoints[allPoints.length - 1]])];
-        const missingEndpoints = endpointPoints.filter(point => !Number.isFinite(point.elevation));
-        let estimatedEndpoints = 0;
-        let endpointElevationError = false;
-        if (missingEndpoints.length) {
-            try {
-                const params = new URLSearchParams({
-                    latitude: missingEndpoints.map(point => point.lat.toFixed(5)).join(','),
-                    longitude: missingEndpoints.map(point => point.lng.toFixed(5)).join(',')
-                });
-                const elevationResponse = await fetch(`https://api.open-meteo.com/v1/elevation?${params}`);
-                if (!elevationResponse.ok) throw new Error(`Höhenabfrage fehlgeschlagen (HTTP ${elevationResponse.status})`);
-                const elevationData = await elevationResponse.json();
-                if (!Array.isArray(elevationData.elevation)
-                    || elevationData.elevation.length !== missingEndpoints.length
-                    || !elevationData.elevation.every(Number.isFinite)) {
-                    throw new Error('Der Höhendienst lieferte unvollständige Höhenwerte');
-                }
-                missingEndpoints.forEach((point, pointIndex) => {
-                    point.elevation = elevationData.elevation[pointIndex];
-                });
-                estimatedEndpoints = missingEndpoints.length;
-            } catch (error) {
-                console.error('Endpoint elevation lookup failed:', error);
-                endpointElevationError = true;
-            }
-        }
-        if (output.dataset.statsRequest !== String(requestId) || !output.isConnected) return;
-
-        let gain = 0;
-        let loss = 0;
-        let hasElevation = false;
-        const elevationSmoothingRadiusMeters = 300;
-        const minimumElevationChangeMeters = 5;
+        let rawGain = 0;
+        let rawLoss = 0;
+        let cleanedGain = 0;
+        let cleanedLoss = 0;
+        let filteredGain = 0;
+        let filteredLoss = 0;
+        let hasRawElevation = false;
+        let hasFilteredElevation = false;
+        let positionSuspectCount = 0;
+        let elevationSuspectCount = 0;
+        let cleanedPointCount = 0;
+        const smoothingPointSpacingFactors = {
+            bike: 0.5,
+            'bike+hike': 1,
+            hike: 2
+        };
+        const smoothingPointSpacingFactor = smoothingPointSpacingFactors[activity] ?? 1;
+        const smoothingRadii = [];
         segments.forEach(segment => {
+            const rawElevations = segment
+                .map(point => point.gpxElevation)
+                .filter(Number.isFinite);
+            if (rawElevations.length) hasRawElevation = true;
+            for (let sampleIndex = 1; sampleIndex < rawElevations.length; sampleIndex++) {
+                const change = rawElevations[sampleIndex] - rawElevations[sampleIndex - 1];
+                if (change > 0) rawGain += change;
+                else rawLoss -= change;
+            }
+
             const elevationSamples = [];
+            const cleanedElevations = [];
+            const pointSpacings = [];
             let distanceAlongSegment = 0;
             let previousPoint = null;
             segment.forEach(point => {
+                if (point.positionSuspect) positionSuspectCount++;
+                if (point.elevationSuspect) elevationSuspectCount++;
+                if (point.positionSuspect || point.elevationSuspect) cleanedPointCount++;
+            });
+            segment.forEach(point => {
                 if (previousPoint) {
-                    distanceAlongSegment += L.latLng(previousPoint.lat, previousPoint.lng)
-                        .distanceTo([point.lat, point.lng]);
+                    const pointSpacing = getPointDistanceMeters(previousPoint, point);
+                    distanceAlongSegment += pointSpacing;
+                    if (pointSpacing > 0) pointSpacings.push(pointSpacing);
                 }
-                if (Number.isFinite(point.elevation)) {
+                if (Number.isFinite(point.gpxElevation) && !point.positionSuspect && !point.elevationSuspect) {
+                    cleanedElevations.push(point.gpxElevation);
+                }
+                if (Number.isFinite(point.elevation) && !point.positionSuspect && !point.elevationSuspect) {
                     elevationSamples.push({ distance: distanceAlongSegment, elevation: point.elevation });
                 }
                 previousPoint = point;
             });
 
+            for (let sampleIndex = 1; sampleIndex < cleanedElevations.length; sampleIndex++) {
+                const change = cleanedElevations[sampleIndex] - cleanedElevations[sampleIndex - 1];
+                if (change > 0) cleanedGain += change;
+                else cleanedLoss -= change;
+            }
+
             if (!elevationSamples.length) return;
-            hasElevation = true;
+            hasFilteredElevation = true;
+            const medianPointSpacing = getMedian(pointSpacings);
+            const elevationSmoothingRadiusMeters = Number.isFinite(medianPointSpacing)
+                ? medianPointSpacing * smoothingPointSpacingFactor
+                : 0;
+            smoothingRadii.push(elevationSmoothingRadiusMeters);
             let windowStart = 0;
             let windowEnd = 0;
             const smoothedElevations = elevationSamples.map((sample, sampleIndex) => {
@@ -2119,23 +2551,59 @@ async function updateLoadedTrackStats(index, output = document.getElementById('l
                 return nearbyElevations[Math.floor(nearbyElevations.length / 2)];
             });
 
-            for (let sampleIndex = 1; sampleIndex < smoothedElevations.length; sampleIndex++) {
-                const change = smoothedElevations[sampleIndex] - smoothedElevations[sampleIndex - 1];
-                if (change > minimumElevationChangeMeters) gain += change;
-                else if (change < -minimumElevationChangeMeters) loss -= change;
+            const firstSample = elevationSamples[0];
+            const lastSample = elevationSamples[elevationSamples.length - 1];
+            const firstSegmentPoint = segment[0];
+            const lastSegmentPoint = segment[segment.length - 1];
+            const closedLoop = firstSegmentPoint && lastSegmentPoint
+                && !firstSegmentPoint.positionSuspect && !lastSegmentPoint.positionSuspect
+                && !firstSegmentPoint.elevationSuspect && !lastSegmentPoint.elevationSuspect
+                && Number.isFinite(firstSegmentPoint.elevation) && Number.isFinite(lastSegmentPoint.elevation)
+                && getPointDistanceMeters(firstSegmentPoint, lastSegmentPoint) <= 20;
+            const loopElevation = closedLoop
+                ? (firstSegmentPoint.elevation + lastSegmentPoint.elevation) / 2
+                : null;
+            const firstTargetElevation = loopElevation ?? firstSample.elevation;
+            const lastTargetElevation = loopElevation ?? lastSample.elevation;
+            const firstOffset = firstTargetElevation - smoothedElevations[0];
+            const lastOffset = lastTargetElevation - smoothedElevations[smoothedElevations.length - 1];
+            const distanceRange = lastSample.distance - firstSample.distance;
+            const balancedElevations = smoothedElevations.map((elevation, sampleIndex) => {
+                const progress = distanceRange > 0
+                    ? (elevationSamples[sampleIndex].distance - firstSample.distance) / distanceRange
+                    : sampleIndex / Math.max(1, smoothedElevations.length - 1);
+                return elevation + firstOffset + (lastOffset - firstOffset) * progress;
+            });
+
+            for (let sampleIndex = 1; sampleIndex < balancedElevations.length; sampleIndex++) {
+                const change = balancedElevations[sampleIndex] - balancedElevations[sampleIndex - 1];
+                if (change > 0) filteredGain += change;
+                else filteredLoss -= change;
             }
         });
         const distanceText = Number.isFinite(distance)
             ? distance >= 1000 ? `${(distance / 1000).toFixed(2)} km` : `${Math.round(distance)} m`
             : '–';
-        const elevationText = hasElevation
-            ? `↑ ca. ${Math.round(gain)} m · ↓ ca. ${Math.round(loss)} m`
-            : '↑ – m · ↓ – m';
+        const rawElevationText = hasRawElevation
+            ? `GPX roh ↑ ${Math.round(rawGain)} m / ↓ ${Math.round(rawLoss)} m`
+            : 'GPX roh ↑ – m / ↓ – m';
+        const cleanedPointNote = `${cleanedPointCount} ${cleanedPointCount === 1 ? 'Punkt' : 'Punkte'} ausgeschlossen${elevationSuspectCount ? ', ggf. Seilbahn' : ''}`;
+        const cleanedElevationText = hasRawElevation && cleanedPointCount
+            ? `bereinigt (${cleanedPointNote}) ↑ ${Math.round(cleanedGain)} m / ↓ ${Math.round(cleanedLoss)} m`
+            : '';
+        const filteredElevationText = hasFilteredElevation
+            ? `geglättet (±${Math.round(getMedian(smoothingRadii))} m) ca. ↑ ${Math.round(filteredGain)} m / ↓ ${Math.round(filteredLoss)} m`
+            : 'geglättet ↑ – m / ↓ – m';
         const durationText = duration > 0 ? formatTrackDuration(duration) : 'keine Zeitdaten';
         const elevationNote = estimatedEndpoints
             ? ` · fehlende Endhöhe${estimatedEndpoints > 1 ? 'n' : ''} via Open-Meteo ergänzt`
             : endpointElevationError ? ' · Endhöhe nicht verfügbar' : '';
-        output.textContent = `Distanz ${distanceText} · ${elevationText} · Dauer ${durationText}${elevationNote}`;
+        const qualityNote = positionSuspectCount || elevationSuspectCount
+            ? ` · ${positionSuspectCount} Positions- und ${elevationSuspectCount} Höhen-Ausreißer erkannt`
+            : '';
+        const referenceNote = demReferenceError ? ' · Open-Meteo-Referenz nicht verfügbar' : '';
+        const elevationTexts = [rawElevationText, cleanedElevationText, filteredElevationText].filter(Boolean);
+        output.textContent = `Distanz ${distanceText} · ${elevationTexts.join(' · ')} · Dauer ${durationText}${elevationNote}${qualityNote}${referenceNote}`;
     } catch (error) {
         if (output.dataset.statsRequest !== String(requestId) || !output.isConnected) return;
         console.error('Loaded track statistics failed:', error);

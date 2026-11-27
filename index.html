@@ -154,13 +154,19 @@
 									<button onclick="changeBaseLayer('opentopo')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-opentopo">Open Topo Map</button>
 									<button onclick="changeBaseLayer('maptiler')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-maptiler">Map Tiler</button>
 									<button onclick="changeBaseLayer('osm')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-osm">Open Street Map</button>
-									<button onclick="changeBaseLayer('basemap')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-basemap">Basemap.at</button>
+									<button onclick="changeBaseLayer('basemap')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-basemap">Basemap.at Standard</button>
+									<button onclick="changeBaseLayer('basemap_grau')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-basemap_grau">Basemap.at Grau (H&ouml;henlinien)</button>
 									<button onclick="changeBaseLayer('bev')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-bev">BEV &Ouml;K Karte</button>
 									<button onclick="changeBaseLayer('swisstopo')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-swisstopo">Swiss Topo</button>
 									<button onclick="changeBaseLayer('sat_esri')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-sat_esri">🛰️ SAT Esri</button>
 									<button onclick="changeBaseLayer('sat_maptiler')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-sat_maptiler">🛰️ SAT Maptiler(Hybrid)</button>
 									<button onclick="changeBaseLayer('sat_google')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-sat_google">🛰️ SAT Google(Hybrid)</button>
 								</div>							
+								<label class="flex items-start gap-2 pt-2 border-t text-[10px] text-slate-700 cursor-pointer">
+									<input id="map-detail-mode" type="checkbox" class="mt-0.5" onchange="setDetailMode(this.checked)" disabled>
+									<span><strong>Detailmodus</strong><br>Eine Zoomstufe feinere Kacheln verwenden</span>
+								</label>
+								<div id="map-detail-mode-status" class="text-[9px] font-normal text-slate-500" aria-live="polite">Für diese Karte nicht verfügbar</div>
 							</div>
 						</div>
 					</div>
@@ -230,7 +236,7 @@
 								<button id="save-existing-track-btn" type="button" onclick="downloadExistingTrack()" disabled>GPX speichern</button>
 							</div>
 							<p id="loaded-track-stats" class="loaded-track-stats" aria-live="polite">Lade einen Track, um seine Statistik anzuzeigen.</p>
-							<p class="track-create-metrics-note">Distanz aus Koordinaten; Höhenlücken außer an Start/Ende ausgelassen; Dauer aus vorhandenen Zeitstempeln.</p>
+							<p class="track-create-metrics-note">GPX roh = direkte Summe; bereinigt = ohne erkannte Ausreißer (Höhen-Ausreißer können auch Seilbahnpassagen sein). Glättung: Medianfilter mit Radius nach medianem Punktabstand (Rad 0,5×, Wandern 2×, sonst 1×), angewandt auf bereinigte GPX-Höhen. Open-Meteo-DEM (ca. 90 m) dient ggf. nur als Ausreißerreferenz.</p>
 							<div id="existing-track-point-controls" class="track-editor-point-row hidden">
 								<button type="button" onclick="navigateExistingTrackPoint(-1)" aria-label="Vorheriger Wegpunkt">←</button>
 								<label>Punkt
