@@ -1,0 +1,3 @@
+@photostructure/tz-lookup 11.8.0
+https://github.com/photostructure/tz-lookup
+Released under CC0 1.0 Universal.

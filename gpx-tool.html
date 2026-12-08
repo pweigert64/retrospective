@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GPX-Toolbox Prototyp</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="gpx-tool.css">
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet-polylinedecorator@1.6.0/dist/leaflet.polylineDecorator.js"></script>
+    <script src="shared/tz-lookup.js"></script>
+    <script type="module" src="gpx-tool.js"></script>
+</head>
+<body>
+    <main class="tool-layout">
+        <aside class="tool-sidebar">
+            <header class="tool-header">
+                <div>
+                    <p class="eyebrow">RETROSPEKTIVE · DESKTOPWERKZEUG</p>
+                    <h1>GPX-Toolbox</h1>
+                </div>
+                <span class="prototype-tag">PROTOTYP</span>
+            </header>
+
+            <section class="panel-section">
+                <div class="inbox-toolbar">
+                    <h2>Tracks</h2>
+                    <button id="open-file" class="button button-secondary" type="button">Öffnen…</button>
+                    <button id="new-track-button" class="button button-secondary" type="button">Neu</button>
+                </div>
+                <div class="inbox-track-picker">
+                    <select id="inbox-list" aria-label="Aktiven Track auswählen" disabled>
+                        <option>Kein Track geladen</option>
+                    </select>
+                    <button id="remove-active-track" class="button button-danger icon-button" type="button" disabled aria-label="Aktiven Track entfernen" title="Aktiven Track entfernen">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+                    </button>
+                    <button id="remove-all-tracks" class="button button-danger icon-button" type="button" disabled aria-label="Alle Tracks entfernen" title="Alle Tracks entfernen">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v2H4V6Zm2 3h12l-1 12H7L6 9Zm4 2v7h2v-7h-2Zm4 0v7h2v-7h-2ZM9 3h6l1 2H8l1-2Z"/></svg>
+                    </button>
+                    <details class="help-popover">
+                        <summary aria-label="Hilfe zu Karten-Pointern und Modifiern" title="Hilfe zu Karten-Pointern und Modifiern">?</summary>
+                        <div class="help-popover-content">
+                            <p><strong>Alt-Klick:</strong> Koordinaten als Pin markieren und ins Clipboard kopieren, ohne den Track zu ändern.</p>
+                            <p><strong>Ctrl-Klick:</strong> Einen Löschkandidaten behalten und direkt als Editorpunkt auswählen.</p>
+                            <p><strong>Shift-Klick:</strong> Einen anderen Track nahe der Klickposition zur Bearbeitung auswählen. Ohne Modifier bearbeitest du nur den aktiven Track.</p>
+                        </div>
+                    </details>
+                </div>
+                <input id="file-input" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" multiple hidden>
+            </section>
+
+            <section class="panel-section">
+                <div class="section-title-row">
+                    <h2>Optimierung</h2>
+                    <details class="help-popover">
+                        <summary aria-label="Hilfe zur Optimierung" title="Hilfe zur Optimierung">?</summary>
+                        <div class="help-popover-content">
+                            <p>Standard: 10 m Mindestabstand, 5 Nachkommastellen; Zeit und Höhe bleiben erhalten. Metadaten werden entfernt, Komprimieren ist optional.</p>
+                            <p>Kreise zeigen die Anzahl der Löschkandidaten: 1–3 gelb, 4–9 orange, ab 10 rot. Auf eine Gruppe klicken zoomt hinein. Mit Ctrl-Klick auf einen Löschkandidaten wird genau dieser Punkt behalten und direkt als verschiebbarer Editorpunkt ausgewählt. Sind mehrere Kandidaten auch bei maximalem Zoom gruppiert, öffnet sich eine Liste; „behalten &amp; bearbeiten“ stellt den jeweiligen Punkt wieder her und wählt ihn im Editor aus.</p>
+                            <p>Die Mindestabstands-Optimierung entfernt nahe Punkte. In „Datenqualität“ werden hohe HDOP-Ausreißer markiert; Höhendaten kannst du mit einer groben DEM-Referenz vergleichen. Änderungen daran sind manuell und rückgängig zu machen.</p>
+                        </div>
+                    </details>
+                </div>
+                <label class="compact-field">Mindestabstand
+                    <span><input id="distance-input" type="number" min="0" max="1000" value="10"> m</span>
+                </label>
+                <label class="compact-field">Koordinatenstellen
+                    <input id="precision-input" type="number" min="0" max="8" value="5">
+                </label>
+                <div class="checkbox-grid">
+                    <label><input id="remove-time" type="checkbox"> Zeit entfernen</label>
+                    <label><input id="remove-elevation" type="checkbox"> Höhe entfernen</label>
+                    <label><input id="remove-metadata" type="checkbox" checked> Metadaten entfernen</label>
+                    <label><input id="minify-output" type="checkbox"> Komprimieren</label>
+                </div>
+                <div id="optimization-summary" class="status-text" aria-live="polite">Noch keine Vorschau berechnet.</div>
+                <div class="view-toggle" role="group" aria-label="Trackansicht">
+                    <button id="view-preview" class="button button-secondary" type="button" aria-pressed="true" disabled>Original (mit Löschkandidaten)</button>
+                    <button id="view-result" class="button button-secondary" type="button" aria-pressed="false" disabled>Optimiert</button>
+                </div>
+                <div class="small-actions">
+                    <button id="undo-action" class="icon-button" type="button" disabled aria-label="Rückgängig" title="Rückgängig (Strg+Z)">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5v3h5a6 6 0 0 1 0 12h-2v-3h2a3 3 0 0 0 0-6H9v4Z"/></svg>
+                    </button>
+                </div>
+            </section>
+
+            <section class="panel-section quality-section">
+                <details class="section-disclosure">
+                    <summary class="section-title-row"><h2>Datenqualität</h2></summary>
+                    <details class="help-popover">
+                        <summary aria-label="Hilfe zur Datenqualität" title="Hilfe zur Datenqualität">?</summary>
+                        <div class="help-popover-content">
+                            <p>Die Tukey-Regel markiert ungewöhnlich hohe HDOP-Werte relativ zu den aktiven Punkten. Q1 und Q3 sind das 25. und 75. Perzentil; der IQR (Interquartilsabstand) ist Q3 − Q1, also die Spannweite der mittleren 50 % der Werte. Markiert wird HDOP &gt; Q3 + f × IQR. Die berechnete Grenze muss keinem gemessenen Punkt entsprechen.</p>
+                            <p>Der Regler bestimmt den Faktor f (Vorgabe 1,5): kleiner bedeutet empfindlicher und markiert mehr oder gleich viele Punkte; größer markiert weniger oder gleich viele. 1,5 ist eine verbreitete Boxplot-Faustregel, kein Konfidenzintervall und kein Beweis für einen fehlerhaften Punkt. Längere Tracks können absolut mehr Ausreißer enthalten.</p>
+                            <p>HDOP ist ein Genauigkeitsindikator: niedrigere Werte sind besser und werden daher nicht als Ausreißer markiert. Erkannte hohe HDOP-Ausreißer werden direkt auf der Karte hervorgehoben; die Statistik zeigt ihre Anzahl und die berechnete Grenze.</p>
+                            <p>Im Höhenprofil einen Bereich horizontal ziehen und nur diesen mit dem DEM vergleichen. Dafür werden aktive Trackpunkte aus dem Bereich mit ungefähr 90 m Abstand abgefragt; das vermeidet viele redundante Werte bei der groben GLO-90-Auflösung. Die Abfrage startet erst nach dem Klick auf „Auswahl mit DEM vergleichen“.</p>
+                            <p>Violette Ringe markieren aktive GPX-Punkte mit einer DEM-Abweichung über dem Grenzwert; Anklicken zeigt beide Höhenwerte. „Markierte DEM-Höhen übernehmen“ ändert nur Punkte mit geladenem DEM-Wert. Das DEM ist eine grobe Referenz, keine Genauigkeitsgarantie oder bestätigter amtlicher Datensatz.</p>
+                        </div>
+                    </details>
+                    <div class="hdop-factor-control">
+                        <div class="hdop-factor-heading">
+                            <label for="hdop-iqr-multiplier">HDOP-Ausreißerfaktor</label>
+                            <output id="hdop-iqr-multiplier-value" for="hdop-iqr-multiplier">1,5</output>
+                        </div>
+                        <input id="hdop-iqr-multiplier" class="hdop-factor-slider" type="range" min="1" max="3" step="0.1" value="1.5" aria-describedby="hdop-factor-scale">
+                        <div id="hdop-factor-scale" class="hdop-factor-scale">
+                            <span>1,0 · mehr Markierungen</span>
+                            <span>3,0 · weniger</span>
+                        </div>
+                    </div>
+                    <label class="compact-field">Höhenabweichung markieren ab
+                        <span><input id="dem-difference-limit" type="number" min="10" max="1000" step="10" value="75"> m</span>
+                    </label>
+                    <div id="quality-summary" class="status-text" aria-live="polite">Track laden, um die HDOP-Werte anzuzeigen.</div>
+                    <div id="quality-findings-summary" class="status-text">Hohe HDOP-Ausreißer werden auf der Karte markiert.</div>
+                    <div class="small-actions">
+                        <button id="lookup-dem" class="button button-secondary" type="button" disabled>Auswahl mit DEM vergleichen</button>
+                        <button id="apply-dem-elevations" class="button button-secondary" type="button" disabled>Markierte DEM-Höhen übernehmen</button>
+                        <button id="remove-all-elevations" class="button button-danger" type="button" disabled>Alle Höhen entfernen</button>
+                    </div>
+                    <div id="dem-summary" class="status-text">DEM-Abgleich noch nicht durchgeführt.</div>
+                </details>
+            </section>
+
+            <section class="panel-section">
+                <details class="section-disclosure">
+                    <summary class="section-title-row"><h2>Abschnitt glätten</h2></summary>
+                    <details class="help-popover">
+                        <summary aria-label="Hilfe zur gerichteten Glättung" title="Hilfe zur gerichteten Glättung">?</summary>
+                        <div class="help-popover-content">
+                            <p>Wähle auf der Karte einen Start- und einen Endpunkt. Die Punkte dazwischen werden in Richtung des gewählten Abschnitts geglättet; Start und Ende bleiben unverändert.</p>
+                            <p>Die <strong>Punktanzahl</strong> legt die Größe des Nachbarfensters fest: 9 Punkte glätten schwach, 15 Punkte mittlere, 21 Punkte stärker. Die Zahl bezeichnet keine neuen oder entfernten Punkte, sondern um wie viele benachbarte GPX-Punkte die Querabweichung an jeder Stelle geprüft wird.</p>
+                            <p>9 Punkte ist die Standardauswahl. Größere Fenster werden berücksichtigt, sobald der Abschnitt mindestens so viele Punkte enthält; bei weniger als 15 bzw. 21 Punkten sind 15 bzw. 21 daher nicht auswählbar. In kurzen Abschnitten wird 9-Punkt-Glättung verwendet.</p>
+                            <p>Die Punkte erhalten einen monotonen Fortschritt in Startrichtung und eine robuste seitliche Glättung. Prüfe die Vorschau, weil echte Kehren oder Kurven verkürzt werden können. Das Anwenden lässt sich rückgängig machen.</p>
+                        </div>
+                    </details>
+                    <div class="small-actions">
+                        <button id="pick-smoothing-start" class="button button-secondary" type="button" disabled>Start auf Karte wählen</button>
+                        <button id="pick-smoothing-end" class="button button-secondary" type="button" disabled>Ende auf Karte wählen</button>
+                    </div>
+                    <label class="compact-field" for="smoothing-window">Glättungsstärke
+                        <select id="smoothing-window">
+                            <option value="9" selected>9 Punkte</option>
+                            <option value="15">15 Punkte</option>
+                            <option value="21">21 Punkte</option>
+                        </select>
+                    </label>
+                    <div id="smoothing-summary" class="status-text">Start und Ende auf der Karte wählen. Auch entfernte Rohpunkte können Anker sein.</div>
+                    <div class="small-actions">
+                        <button id="preview-smoothing" class="button button-secondary" type="button" disabled>Vorschau</button>
+                        <button id="apply-smoothing" class="icon-button" type="button" disabled aria-label="Vorschau anwenden" title="Vorschau anwenden">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.2 16.6-4.1-4.1 1.4-1.4 2.7 2.7 8.3-8.3 1.4 1.4Z"/></svg>
+                        </button>
+                        <button id="clear-smoothing" class="icon-button" type="button" disabled aria-label="Vorschau verwerfen" title="Vorschau verwerfen">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.7 5.3 12 10.6l5.3-5.3 1.4 1.4-5.3 5.3 5.3 5.3-1.4 1.4-5.3-5.3-5.3 5.3-1.4-1.4 5.3-5.3-5.3-5.3Z"/></svg>
+                        </button>
+                    </div>
+                </details>
+            </section>
+
+            <section class="panel-section">
+                <div class="section-title-row">
+                    <h2>Track Editor</h2>
+                    <span id="point-counter" class="muted">–</span>
+                    <details class="help-popover">
+                        <summary aria-label="Hilfe zum Track Editor" title="Hilfe zum Track Editor">?</summary>
+                        <div class="help-popover-content">
+                            <p>Die Inbox kann mehrere Tracks enthalten: Alle bleiben auf der Karte sichtbar, aber nur der ausgewählte Track ist bearbeitbar. Geladene Tracks starten im Ansichtsmodus; der Edit-Button schaltet Änderungen frei. Neue Tracks starten direkt im Edit-Modus. Im Ansichtsmodus kannst du Punkte auswählen und ansehen, aber nicht verschieben, einfügen oder entfernen. Die Pfeile zeigen die Fahrtrichtung. In der optimierten Ansicht erscheinen ab Zoom 15 die aktiven Punkte einzeln. Im Edit-Modus wählst du einen Punkt als Einfügecursor aus oder verschiebst ihn. Ein Klick nahe dem bereits ausgewählten Cursor fügt dort einen Punkt ein; auch auf freier Kartenfläche wird direkt nach dem Cursor eingefügt. Ohne Auswahl wird am Trackende angehängt. Der Cursor springt auf den neuen Punkt. Mit Ctrl-Klick im Edit-Modus auf einen Löschkandidaten behältst du diesen und wählst ihn direkt zur Bearbeitung aus. Mit Alt-Klick setzt du einen Koordinaten-Pin und kopierst die Koordinaten ins Clipboard, ohne den Track zu verändern. Die vier Navigationsbuttons springen zum Anfang, einen Punkt zurück/vor oder zum Ende; Punkt entfernen löscht den ausgewählten Punkt. Einfügen und Verschieben ändern die Löschkandidaten nicht.</p>
+                        </div>
+                    </details>
+                </div>
+                <label id="track-name-field" class="filename-field" for="track-name-input" hidden>Trackname</label>
+                <input id="track-name-input" class="track-name-input" type="text" maxlength="80" hidden>
+                <div id="selected-point" class="selected-point">Kein Punkt ausgewählt</div>
+                <div class="editor-actions">
+                    <div class="point-navigation" role="group" aria-label="Trackpunkt auswählen">
+                        <button id="first-point" class="button button-secondary" type="button" aria-label="Zum ersten Punkt" title="Zum ersten Punkt" disabled>|&lt;</button>
+                        <button id="previous-point" class="button button-secondary" type="button" aria-label="Einen Punkt zurück" title="Einen Punkt zurück" disabled>&lt;</button>
+                        <span id="point-number" class="point-number" aria-live="polite">–</span>
+                        <button id="next-point" class="button button-secondary" type="button" aria-label="Einen Punkt vor" title="Einen Punkt vor" disabled>&gt;</button>
+                        <button id="last-point" class="button button-secondary" type="button" aria-label="Zum letzten Punkt" title="Zum letzten Punkt" disabled>&gt;|</button>
+                    </div>
+                    <div class="editor-tools">
+                        <button id="edit-mode-button" class="button button-secondary icon-button" type="button" aria-label="Bearbeitungsmodus aktivieren" title="Bearbeitungsmodus aktivieren" aria-pressed="false" disabled>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25Zm17.71-10.04a1 1 0 0 0 0-1.42l-2.5-2.5a1 1 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 2-1.66Z"/></svg>
+                        </button>
+                        <button id="remove-point" class="button button-danger icon-button" type="button" aria-label="Punkt entfernen" title="Punkt entfernen" disabled>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <section class="panel-section statistics-section">
+                <h2>Live-Statistik</h2>
+                <p class="muted">Österreichisches Datumsformat · Ortszeit am Startpunkt · 24-Stunden-Uhr</p>
+                <div class="stats-grid">
+                    <span>Distanz</span><strong id="stat-distance">–</strong>
+                    <span>Aufstieg / Abstieg</span><strong id="stat-elevation">–</strong>
+                    <span>Max. / Min. / Differenz</span><strong id="stat-elevation-range">–</strong>
+                    <span>Dauer</span><strong id="stat-duration">–</strong>
+                    <span>Start</span><strong id="stat-start-time">–</strong>
+                    <span>Ende</span><strong id="stat-end-time">–</strong>
+                    <span>Aktive Punkte</span><strong id="stat-points">–</strong>
+                    <span>Entfernte Punkte</span><strong id="stat-removed">–</strong>
+                </div>
+                <p id="change-summary" class="change-summary">Lade einen Track, um Änderungen zu sehen.</p>
+            </section>
+
+            <section class="panel-section save-section">
+                <h2>Ergebnis</h2>
+                <div class="filename-row">
+                    <input id="output-filename" type="text" readonly placeholder="kein Track geladen" aria-label="Ausgabedateiname">
+                    <button id="copy-filename" class="icon-button" type="button" disabled aria-label="Dateiname kopieren" title="Dateiname kopieren">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h10a2 2 0 0 1 2 2v12h-2V5H8V3Zm-3 4h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm0 2v10h10V9H5Z"/></svg>
+                    </button>
+                </div>
+                <div class="save-actions">
+                    <div class="save-action-row">
+                        <button id="save-year-button" class="button button-secondary" type="button" disabled><span class="save-icon" aria-hidden="true">💾</span> git\retrospective_data\YYYY…</button>
+                        <details class="help-popover">
+                            <summary aria-label="Hilfe zur Jahresablage" title="Hilfe zur Jahresablage">?</summary>
+                            <div class="help-popover-content">
+                                <p>Öffnet den nativen Speicherdialog mit dem GPX-Dateinamen. Wähle dort den passenden Jahresordner und bestätige das Speichern der Datei. Ein zuvor gemerkter Jahresordner wird als Startordner vorgeschlagen.</p>
+                            </div>
+                        </details>
+                    </div>
+                    <div class="save-action-row">
+                        <button id="choose-save-folder" class="button button-secondary" type="button" disabled><span class="save-icon" aria-hidden="true">📂</span> folder dialog…</button>
+                        <details class="help-popover">
+                            <summary aria-label="Hilfe zur freien Ordnerauswahl" title="Hilfe zur freien Ordnerauswahl">?</summary>
+                            <div class="help-popover-content">
+                                <p>Öffnet den nativen Speicherdialog. Wähle einen Zielordner und bestätige die Datei unter dem angezeigten Ausgabedateinamen.</p>
+                            </div>
+                        </details>
+                    </div>
+                    <div class="save-action-row">
+                        <button id="save-phone-button" class="button button-secondary" type="button" disabled><span class="save-icon" aria-hidden="true">📲</span>: AlpineQuest Placemarks/Draft tracks/…</button>
+                        <details class="help-popover">
+                            <summary aria-label="Hilfe zum Telefonspeichern" title="Hilfe zum Telefonspeichern">?</summary>
+                            <div class="help-popover-content">
+                                <p><code>start-alpinequest-transfer.cmd</code> im Repositoryordner doppelklicken. Der Helfer öffnet ein eigenes PowerShell-Fenster; zum Beenden dieses Fenster schließen. Telefon per USB verbinden und USB-Debugging freigeben, danach hier speichern. Ziel: AlpineQuest Placemarks\Draft tracks.</p>
+                            </div>
+                        </details>
+                    </div>
+                    <div class="save-action-row">
+                        <button id="download-button" class="button button-primary" type="button" disabled><span class="save-icon" aria-hidden="true">📥</span> GPX herunterladen</button>
+                        <details class="help-popover">
+                            <summary aria-label="Hilfe zum GPX-Download" title="Hilfe zum GPX-Download">?</summary>
+                            <div class="help-popover-content">
+                                <p>Startet den Download der GPX-Datei. Sie wird normalerweise im Downloads-Ordner gespeichert; der genaue Zielordner richtet sich nach den Browsereinstellungen.</p>
+                            </div>
+                        </details>
+                    </div>
+                </div>
+                <div id="save-status" class="save-status" role="status" aria-live="polite">Speicherstatus: bereit.</div>
+            </section>
+        </aside>
+
+        <section class="map-workspace">
+            <div class="map-toolbar">
+                <label>Karte <select id="map-provider"></select></label>
+                <label class="detail-toggle" hidden><input id="detail-mode" type="checkbox" disabled> Detailmodus</label>
+                <span id="zoom-display" class="zoom-display">7</span>
+                <span class="map-legend">
+                    <i class="legend-inbox"></i> Weitere Tracks
+                    <i class="legend-original"></i> Original
+                    <i class="legend-edited"></i> Bearbeitet
+                    <i class="legend-removed-low"></i> 1–3
+                    <i class="legend-removed-medium"></i> 4–9
+                    <i class="legend-removed-high"></i> ≥10 entfernt
+                </span>
+            </div>
+            <div id="map" aria-label="Kartenansicht des GPX-Tracks"></div>
+            <section class="elevation-profile-panel" aria-label="Höhenprofil">
+                <div class="elevation-profile-header">
+                    <strong>Höhenprofil</strong>
+                    <span title="Der markierte Streckenabschnitt wird gelb hervorgehoben. Die Karte folgt der Mitte ohne Zoomänderung.">Ziehen: Bereich · Kanten: Größe · Mitte: verschieben</span>
+                    <span id="elevation-profile-selection-summary" aria-live="polite">Track laden, um das Profil anzuzeigen.</span>
+                </div>
+                <svg id="elevation-profile" viewBox="0 0 1000 150" preserveAspectRatio="none" role="img" aria-label="Höhenprofil; Bereich ziehen, Kanten verstellen oder Auswahl in der Mitte verschieben">
+                    <g id="elevation-profile-grid"></g>
+                    <g id="elevation-profile-dem-points"></g>
+                    <path id="elevation-profile-line" class="elevation-profile-line"></path>
+                    <rect id="elevation-profile-selection" class="elevation-profile-selection" hidden></rect>
+                    <g id="elevation-profile-selection-handles" class="elevation-profile-selection-handles" hidden aria-hidden="true">
+                        <rect id="elevation-profile-selection-start-handle" class="elevation-profile-selection-handle" y="9" width="6" height="117" rx="2"></rect>
+                        <rect id="elevation-profile-selection-end-handle" class="elevation-profile-selection-handle" y="9" width="6" height="117" rx="2"></rect>
+                    </g>
+                    <text id="elevation-profile-placeholder" class="elevation-profile-placeholder" x="500" y="74" text-anchor="middle">Noch kein Profil verfügbar.</text>
+                </svg>
+            </section>
+            <div id="map-status" class="map-status" aria-live="polite">GPX laden, um den Track auf der Karte zu prüfen.</div>
+        </section>
+    </main>
+</body>
+</html>

@@ -269,6 +269,8 @@
                         const t = p.getElementsByTagName("time")[0];
                         if (t) res += `<time>${t.textContent}</time>`;
                     }
+                    const hdop = p.getElementsByTagName("hdop")[0];
+                    if (hdop) res += `<hdop>${escapeXmlText(hdop.textContent)}</hdop>`;
                     res += `</${tag}>`;
                     lastLat = lat; lastLon = lon;
                     ptsOut++;
