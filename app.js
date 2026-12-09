@@ -1,4 +1,16 @@
+// Unterscheidung Lokal (Live Server / Datei) vs. Online (GitHub)
+const isLocal = ["localhost", "127.0.0.1", ""].includes(location.hostname);
 const myTitle = document.title;
+
+if (isLocal) {
+  // Text in der Titelleiste anpassen
+  document.title = document.title + " 🛠️";
+}
+else
+{
+  document.title = document.title + " 🌐";
+}
+
 document.getElementById('current-year-label').textContent = myTitle;
 
 const COLORS = { 
