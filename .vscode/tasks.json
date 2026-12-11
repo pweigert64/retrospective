@@ -4,7 +4,8 @@
         {
             "label": "Start Live Server",
             "type": "shell",
-            "command": "npx.cmd --yes live-server . --port=5500",
+            "command": "Start-Job { Start-Sleep -Seconds 2; Start-Process chrome '--app=http://127.0.0.1:5500' } | Out-Null; npx.cmd --yes live-server . --port=5500 --no-browser",
+
             "isBackground": true,
             "runOptions": {
                 "runOn": "folderOpen"

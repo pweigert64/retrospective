@@ -1270,7 +1270,12 @@ function openStory(reportUrl) {
     fetch(reportUrl)
         .then(response => response.text())
         .then(markdownText => {
-            document.getElementById('report-popup-content').innerHTML = marked.parse(markdownText);
+            const rawHtml = marked.parse(markdownText);
+            const formattedHtml = rawHtml.replace(
+                /<h2>(.*?)\s*--:\s*(.*?)<\/h2>/g,
+                '<h2 style="display:flex; justify-content:space-between; align-items:baseline; gap:1rem;"><span>$1</span><span style="white-space:nowrap;">$2</span></h2>'
+            );
+            document.getElementById('report-popup-content').innerHTML = formattedHtml;
             document.getElementById('report-popup').classList.remove('hidden');
         });
 }
