@@ -153,8 +153,11 @@
 								<!-- Map Provider Selection Grid -->
 								<div class="grid grid-cols-1 gap-2">
 									<button onclick="changeBaseLayer('opentopo')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-opentopo">Open Topo Map</button>
-									<button onclick="changeBaseLayer('maptiler')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-maptiler">Map Tiler</button>
-									<button onclick="changeBaseLayer('osm')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-osm">Open Street Map</button>
+									<button onclick="changeBaseLayer('opentopo_big')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-opentopo_big">Open Topo Map (Big)</button>
+									<button onclick="changeBaseLayer('tracestrack')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-tracestrack">Tracestrack</button>
+									<button onclick="changeBaseLayer('maptiler')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-maptiler">Map Tiler(Outdoor)</button>
+									<button onclick="changeBaseLayer('maptiler_winter')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-maptiler-winter">Map Tiler(Winter)</button>
+									<button onclick="changeBaseLayer('osm')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-osm">Open Street Map (Std)</button>
 									<button onclick="changeBaseLayer('basemap')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-basemap">Basemap.at Standard</button>
 									<button onclick="changeBaseLayer('basemap_grau')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-basemap_grau">Basemap.at Grau (H&ouml;henlinien)</button>
 									<button onclick="changeBaseLayer('bev')" class="filter-button base-layer-btn bg-white text-[9px] py-2" id="btn-bev">BEV &Ouml;K Karte</button>
@@ -306,6 +309,18 @@
     </div>
 </div>
 
+<!-- 1. Standard-Keys für GitHub Pages -->
+<script src="config.js"></script>
+
+<!-- 2. Lokale Keys nur laden, wenn die Seite lokal läuft (verhindert 404 auf GitHub) -->
+<script>
+  //isLocal Unterscheidung Lokal (Live Server / Datei) vs. Online (GitHub)
+  const isLocal = ["localhost", "127.0.0.1", ""].includes(location.hostname);
+  if (isLocal) 
+    { document.write('<script src="config_hidden.js"><\/script>'); }
+</script>
+
+<!-- 3. Danach erst deine eigentliche App -->
 <script src="app.js" defer></script>
 </body>
 

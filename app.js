@@ -1,16 +1,9 @@
-// Unterscheidung Lokal (Live Server / Datei) vs. Online (GitHub)
-const isLocal = ["localhost", "127.0.0.1", ""].includes(location.hostname);
 const myTitle = document.title;
-
-if (isLocal) {
-  // Text in der Titelleiste anpassen
-  document.title = document.title + " 🛠️";
-}
+// Text in der Titelleiste anpassen
+if (isLocal) 
+  { document.title = document.title + " 🛠️"; }
 else
-{
-  document.title = document.title + " 🌐";
-}
-
+  { document.title = document.title + " 🌐"; }
 document.getElementById('current-year-label').textContent = myTitle;
 
 const COLORS = { 
@@ -125,19 +118,17 @@ let activeTxtSearch = '';
 let activeSearchMode = 'literal';
 let selectedTourIdx = null;
 let activeYear = 'All', isInitialLoad = true; 
-let MAPTILER_KEY, SHEETS_CSV_URL, SHEETS_CSV_PEAK_URL;
 let typingTimer;               // Timer for real-time debounce (hesitate with immediate search)
 const doneTypingInterval = 1200; // Wait ###ms after typing stops
 
 // Calculate this ONCE when the page loads
-const IS_LOCAL = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
 /* -------------------------------------------------------------------------
  * which repo holds the assets for a given year?
  * befor y2k: 19XXs repo, after y2k: calculate decade and return e.g. "2020s"
  * Beyond that path the year-folder holds all gpx/img files.
  * -----------------------------------------------------------------------*/
 function getAssetBase(year) {
-    const base = IS_LOCAL? "./data/" : ASSETBASE_URL;
+    const base = isLocal? "./data/" : ASSETBASE_URL;
         
     return `${base}${year}/`;
 }
@@ -254,21 +245,23 @@ function togglePanel(panelId) {
  *   - GOOGLE_SHEETS_URL holding the activities basic data
  *   - GOOGLE-SHEETS_PEAK_URL holding the peak data (2nd Tab)
  * ------------------------------------------------------------------------*/
-async function loadConfig() {
-    const response = await fetch(`./config.js?t=${new Date().getTime()}`);
-    if (!response.ok) throw new Error("Could not find config.js");
-    const text = await response.text();
-    const keyMatch = text.match(/MAPTILER_KEY\s*=\s*['"]([^'"]+)['"]/);
-    const urlMatch = text.match(/SHEETS_CSV_URL\s*=\s*['"]([^'"]+)['"]/);
-    const peakUrlMatch = text.match(/SHEETS_CSV_PEAK_URL\s*=\s*['"]([^'"]+)['"]/);
-    const assetBaseMatch = text.match(/ASSETBASE_URL\s*=\s*['"]([^'"]+)['"]/);
-    if (keyMatch && urlMatch && assetBaseMatch) {
-        MAPTILER_KEY = keyMatch[1];
-        SHEETS_CSV_URL = urlMatch[1];
-        SHEETS_CSV_PEAK_URL = peakUrlMatch ? peakUrlMatch[1] : '';
-        ASSETBASE_URL = assetBaseMatch[1];
-    }
-}
+// async function loadConfig() {
+//     const response = await fetch(`./config.js?t=${new Date().getTime()}`);
+//     if (!response.ok) throw new Error("Could not find config.js");
+//     const text = await response.text();
+//     const keyMatch = text.match(/MAPTILER_KEY\s*=\s*['"]([^'"]+)['"]/);
+//     const tracestrackKeyMatch = isLocal? '' : text.match(/TRACESTRACK_KEY\s*=\s*['"]([^'"]+)['"]/);
+//     const urlMatch = text.match(/SHEETS_CSV_URL\s*=\s*['"]([^'"]+)['"]/);
+//     const peakUrlMatch = text.match(/SHEETS_CSV_PEAK_URL\s*=\s*['"]([^'"]+)['"]/);
+//     const assetBaseMatch = text.match(/ASSETBASE_URL\s*=\s*['"]([^'"]+)['"]/);
+//     if (keyMatch && tracestrackKeyMatch && urlMatch && assetBaseMatch) {
+//         MAPTILER_KEY = keyMatch[1];
+//         TRACESTRACK_KEY = tracestrackKeyMatch[1];
+//         SHEETS_CSV_URL = urlMatch[1];
+//         SHEETS_CSV_PEAK_URL = peakUrlMatch ? peakUrlMatch[1] : '';
+//         ASSETBASE_URL = assetBaseMatch[1];
+//     }
+// }
 
 /* -------------------------------------------------------------------------
  * FETCH SHEET DATA: The core logic to get data from Google-Sheets
@@ -371,11 +364,35 @@ function initMap() {
     // Define all available base layers
     baseLayers = {
         'opentopo': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { 
-            maxZoom: 17, 
-            attribution: '&copy; OpenTopoMap' 
+             maxZoom: 18, 
+             attribution: '&copy; OpenTopoMap' 
         }),
-        'maptiler': L.tileLayer(`https://api.maptiler.com/maps/outdoor-v4/{z}/{x}/{y}@2x.png?key=${MAPTILER_KEY}`, { 
-            tileSize: 512, zoomOffset: -1, maxZoom: 19, 
+        // Top-O-Map HD (gestochen scharfe 512x512 Retina-Kacheln, tägliche OSM-Updates) aber mit lästigem watermark
+        // 'opentopo': L.tileLayer('https://tile.top-o-map.com/{z}/{x}/{y}@2x.png', {
+        //     tileSize: 512,
+        //     zoomOffset: -1,
+        //     maxZoom: 18,
+        //     attribution: '&copy; <a href="https://top-o-map.com/" target="_blank">Top-O-Map</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap contributors</a>'
+        // }),
+
+        // Optional: Top-O-Map HD Big (größere Schrift & Symbole für leichteres Ablesen)
+        'opentopo_big': L.tileLayer('https://tile.top-o-map.com/tom2x/{z}/{x}/{y}.png', {
+            maxZoom: 18,
+            attribution: '&copy; <a href="https://top-o-map.com/" target="_blank">Top-O-Map</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap contributors</a>'
+        }),
+        'tracestrack': L.tileLayer(`https://tile.tracestrack.com/topo__/{z}/{x}/{y}.webp?key=${TRACESTRACK_KEY}`, { // topo__/{z}/{x}/{y}@2x
+            //tileSize: 512, zoomOffset: -1, 
+            maxZoom: 19, 
+            attribution: 'Map data © <a href="https://openstreetmap.org">OpenStreetMap</a> contributors, Map render © <a href="https://www.tracestrack.com/">Tracestrack</a>' 
+        }),
+        'maptiler': L.tileLayer(`https://api.maptiler.com/maps/outdoor-v4/{z}/{x}/{y}.png?key=${MAPTILER_KEY}`, { // anstelle outdoor-v4/{z}/{x}/{y}@2x
+            tileSize: 512, zoomOffset: -1, 
+            maxZoom: 19, 
+            attribution: '<a href="https://www.maptiler.com/copyright/" target="_blank">&copy; MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank">&copy; OpenStreetMap contributors</a>' 
+        }),
+        'maptiler_winter': L.tileLayer(`https://api.maptiler.com/maps/winter-v4/{z}/{x}/{y}@2x.png?key=${MAPTILER_KEY}`, { // anstelle outdoor-v4/{z}/{x}/{y}@2x
+            tileSize: 512, zoomOffset: -1, 
+            maxZoom: 19, 
             attribution: '<a href="https://www.maptiler.com/copyright/" target="_blank">&copy; MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank">&copy; OpenStreetMap contributors</a>' 
         }),
         'osm': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { 
@@ -435,7 +452,7 @@ function initMap() {
 
     setupEvents();
     setupCoordinatePicker();
-    if (!IS_LOCAL) {
+    if (!isLocal) {
         document.getElementById('open-track-editor-btn')?.remove();
         document.getElementById('track-editor-dock')?.remove();
     } else {
@@ -761,7 +778,7 @@ async function loadPeakData(forceRefresh = false) {
     if (peakLoadPromise) return peakLoadPromise;
     peakLoadPromise = (async () => {
         try {
-            if (!SHEETS_CSV_PEAK_URL) await loadConfig();
+            // if (!SHEETS_CSV_PEAK_URL) await loadConfig();
             if (!SHEETS_CSV_PEAK_URL) throw new Error('Peaks CSV URL is not configured');
             const separator = SHEETS_CSV_PEAK_URL.includes('?') ? '&' : '?';
             const response = await fetch(`${SHEETS_CSV_PEAK_URL}${separator}t=${Date.now()}`);
@@ -2688,7 +2705,7 @@ function updateExistingTrackPolyline() {
 }
 
 window.editExistingLoadedTrack = async function() {
-    if (!IS_LOCAL) return;
+    if (!isLocal) return;
 
     const select = document.getElementById('edit-existing-track-select');
     const selected = select ? Number(select.value) : selectedTourIdx;
@@ -3471,8 +3488,8 @@ function renderPeakMarkers() {
 // MAIN: START EVERYTHING
 //-----------------------------------------
 // MAIN: START EVERYTHING
-loadConfig()
-.then(() => fetchSheetData())
+// loadConfig() already called in index.html before app.js is loaded, so we can use the config here
+fetchSheetData()
 .then(() => {
     const foundSomething = handleDeepLink(); 
     
